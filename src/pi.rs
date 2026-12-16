@@ -1,4 +1,4 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{fs, path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -7,17 +7,57 @@ use uuid::Uuid;
 
 use crate::state::STATE_DIR;
 
+const AGENT_SESSION_DIR: &str = "pi-agent-sessions";
+
 const AGENT_SYSTEM_PROMPT: &str = "You are a Pi coding agent replying to the project owner in WeChat. \
 Use the available tools when needed and respond in the user's language. \
 Do not expose credentials in replies. Return only the final user-facing response, not raw tool-call markup.";
 
-pub(crate) async fn ask(session: Uuid, text: &str) -> Result<String> {
-    let cwd = std::env::current_dir()?;
-    let session_dir = cwd.join(STATE_DIR).join("pi-agent-sessions");
-    ask_in(&cwd, &session_dir, session, text).await
+pub(crate) async fn ask(
+    cwd: &Path,
+    session: Uuid,
+    text: &str,
+    reply_timeout: Duration,
+) -> Result<String> {
+    let session_dir = std::env::current_dir()?
+        .join(STATE_DIR)
+        .join(AGENT_SESSION_DIR);
+    ask_in(cwd, &session_dir, session, text, reply_timeout).await
 }
 
-async fn ask_in(cwd: &Path, session_dir: &Path, session: Uuid, text: &str) -> Result<String> {
+pub(crate) fn clear_conversation(session: Uuid) -> Result<usize> {
+    let dir = std::env::current_dir()?
+        .join(STATE_DIR)
+        .join(AGENT_SESSION_DIR);
+    clear_conversation_in(&dir, session)
+}
+
+fn clear_conversation_in(dir: &Path, session: Uuid) -> Result<usize> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error).context("Could not read the Pi session directory"),
+    };
+    let suffix = format!("_{session}.jsonl");
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().ends_with(&suffix) && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+async fn ask_in(
+    cwd: &Path,
+    session_dir: &Path,
+    session: Uuid,
+    text: &str,
+    reply_timeout: Duration,
+) -> Result<String> {
     let mut child = Command::new("pi")
         .current_dir(cwd)
         .args([
@@ -43,7 +83,7 @@ async fn ask_in(cwd: &Path, session_dir: &Path, session: Uuid, text: &str) -> Re
         .context("Could not open Pi's standard input")?;
     // Send chat as data, separate from CLI flags, @file arguments and slash commands.
     let prompt = format!("WeChat message:\n{text}");
-    let output = timeout(Duration::from_secs(600), async {
+    let output = timeout(reply_timeout, async {
         let (written, output) = tokio::join!(
             async move { stdin.write_all(prompt.as_bytes()).await },
             child.wait_with_output()
@@ -163,6 +203,34 @@ mod tests {
         assert_eq!(final_reply(output).unwrap(), "DSML differs from <xml>.");
     }
 
+    #[test]
+    fn clearing_a_conversation_removes_only_its_own_session_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        for (name, session) in [
+            ("2026-01-01T00-00-00-000Z", session),
+            ("2026-01-02T00-00-00-000Z", session),
+            ("2026-01-02T00-00-00-000Z", other),
+        ] {
+            fs::write(dir.path().join(format!("{name}_{session}.jsonl")), "{}").unwrap();
+        }
+        let directory = dir.path().join(format!("{session}.jsonl"));
+        fs::create_dir(&directory).unwrap();
+
+        assert_eq!(clear_conversation_in(dir.path(), session).unwrap(), 2);
+        assert!(directory.is_dir());
+        let remaining = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(remaining, 2, "the other session and the directory stay");
+    }
+
+    #[test]
+    fn clearing_a_conversation_without_stored_history_is_a_no_op() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        assert_eq!(clear_conversation_in(&missing, Uuid::new_v4()).unwrap(), 0);
+    }
+
     #[tokio::test]
     #[ignore = "requires Pi and sends synthetic prompts to the configured model"]
     async fn real_pi_returns_only_final_text_and_resumes_the_session() {
@@ -173,6 +241,7 @@ mod tests {
             dir.path(),
             session,
             "Remember the code PI_REPLY_7294. Reply with exactly PI_REPLY_7294 and nothing else.",
+            Duration::from_secs(120),
         )
         .await
         .unwrap();
@@ -182,6 +251,7 @@ mod tests {
             dir.path(),
             session,
             "Reply with exactly the code from the previous turn, without any other text.",
+            Duration::from_secs(120),
         )
         .await
         .unwrap();
@@ -201,9 +271,15 @@ mod tests {
             input.display(),
             output.display()
         );
-        let reply = ask_in(dir.path(), dir.path(), Uuid::new_v4(), &prompt)
-            .await
-            .unwrap();
+        let reply = ask_in(
+            dir.path(),
+            dir.path(),
+            Uuid::new_v4(),
+            &prompt,
+            Duration::from_secs(120),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(output).unwrap(),
             "PI_AGENT_FILE_4521\n"

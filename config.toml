@@ -1,0 +1,10 @@
+# Changes take effect the next time the bot starts.
+
+[pi]
+timeout_secs = 7200
+working_directory = "."
+
+[log]
+retain_days = 7
+max_size_mib = 20
+directory = "logs"

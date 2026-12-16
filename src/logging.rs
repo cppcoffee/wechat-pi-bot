@@ -2,16 +2,23 @@ use std::{
     fs::DirBuilder,
     io::{self, IsTerminal},
     os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use flexi_logger::{Age, Cleanup, Criterion, Duplicate, FileSpec, Logger, LoggerHandle, Naming};
 
-pub(crate) fn start() -> Result<LoggerHandle> {
+use crate::config::LogConfig;
+
+const LOG_NAME: &str = "wechat-pi-bot";
+
+pub(crate) fn start(config: &LogConfig) -> Result<LoggerHandle> {
     let uid = rustix::process::geteuid().as_raw();
-    let dir = Path::new("/tmp").join(format!("wechat-pi-bot-{uid}"));
+    let dir = match &config.directory {
+        Some(dir) => dir.clone(),
+        None => default_log_dir()?,
+    };
     ensure_private_dir(&dir, uid)?;
     let duplicate = if std::io::stderr().is_terminal() {
         Duplicate::Info
@@ -22,15 +29,15 @@ pub(crate) fn start() -> Result<LoggerHandle> {
         .log_to_file(
             FileSpec::default()
                 .directory(dir)
-                .basename("wechat-pi-bot")
+                .basename(LOG_NAME)
                 .suppress_timestamp(),
         )
         .duplicate_to_stderr(duplicate)
         .append()
         .rotate(
-            Criterion::Age(Age::Day),
+            Criterion::AgeOrSize(Age::Day, config.max_size_bytes()?),
             Naming::Timestamps,
-            Cleanup::KeepForDays(7),
+            Cleanup::KeepForDays(config.retain_days),
         )
         .start()
         .context("Could not initialize the bot run log")?;
@@ -43,6 +50,34 @@ pub(crate) fn start() -> Result<LoggerHandle> {
         }
     });
     Ok(handle)
+}
+
+fn default_log_dir() -> Result<PathBuf> {
+    let home = || {
+        std::env::home_dir()
+            .context("Could not determine the home directory; set log.directory in config.toml")
+    };
+    let parent = if cfg!(target_os = "macos") {
+        home()?.join("Library/Logs")
+    } else if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        state_home
+    } else {
+        home()?.join(".local/state")
+    };
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&parent)
+        .with_context(|| {
+            format!(
+                "Could not create log parent directory: {}",
+                parent.display()
+            )
+        })?;
+    Ok(parent.join(LOG_NAME))
 }
 
 fn ensure_private_dir(path: &Path, uid: u32) -> Result<()> {

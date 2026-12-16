@@ -5,19 +5,28 @@ use reqwest::Client;
 use uuid::Uuid;
 
 use crate::{
+    command::{self, Command},
+    config::PiConfig,
     ilink::Session,
     pi,
     state::{self, State},
+    workspace,
 };
 
 const PI_FALLBACK_REPLY: &str = "Pi did not return a usable reply. \
     Check whether your request made changes before retrying.";
 
-pub(crate) async fn run(client: &Client, mut state: State) -> Result<()> {
-    let mut session = Session::new(client, &state.credentials)?;
+pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) -> Result<()> {
+    let mut cwd = match &state.working_directory {
+        Some(path) => path.clone(),
+        None => config.working_directory()?,
+    };
+    let mut session = Session::new(client, state.credentials.clone())?;
+
     log::info!(
         "Listening for direct messages from the bound WeChat account with Pi Agent. Press Ctrl+C to stop."
     );
+
     loop {
         let updates = session.poll(&state.cursor).await?;
         let next_cursor = updates
@@ -40,17 +49,56 @@ pub(crate) async fn run(client: &Client, mut state: State) -> Result<()> {
         }
 
         for (context, text) in messages {
-            if let Some(reply) = reset_conversation(&text, &mut state.pi_session) {
-                state::save(&state)?;
-                session.send_reply(context, reply).await?;
-                log::info!("WeChat accepted the conversation command reply");
+            if let Some(command) = Command::parse(&text) {
+                let reply = match command {
+                    Command::Help => command::HELP.to_owned(),
+                    Command::List => workspace::list(&cwd)
+                        .unwrap_or_else(|error| format!("Could not list files: {error:#}")),
+                    Command::Change(name) => match workspace::change(&cwd, name) {
+                        Ok(path) if path == cwd => format!("Already in: {}", cwd.display()),
+                        Ok(path) => {
+                            cwd = path;
+                            state.working_directory = Some(cwd.clone());
+                            start_new(&mut state)?;
+                            format!(
+                                "Working directory: {}\nStarted a new Pi conversation.",
+                                cwd.display()
+                            )
+                        }
+                        Err(error) => format!("Could not change directory: {error:#}"),
+                    },
+                    Command::Clear => {
+                        let cleared = pi::clear_conversation(state.pi_session)
+                            .map(|removed| format!("Removed {removed} stored Pi session file(s)."))
+                            .unwrap_or_else(|error| {
+                                format!("Could not remove stored Pi history: {error:#}")
+                            });
+                        start_new(&mut state)?;
+                        format!(
+                            "Conversation cleared. {cleared}\nMessages in the WeChat app cannot be deleted by the bot.\nStarted a new Pi conversation."
+                        )
+                    }
+                    Command::New => {
+                        start_new(&mut state)?;
+                        "New conversation started.".to_owned()
+                    }
+                    Command::Quit => {
+                        start_new(&mut state)?;
+                        "Conversation ended. Your next message will start a new one.".to_owned()
+                    }
+                };
+                session.send_reply(context, &limit_reply(&reply)).await?;
+                log::info!("WeChat accepted the command reply");
                 continue;
             }
 
             let started = Instant::now();
             log::info!("Received a private text message; requesting a Pi reply");
             let (answer, fallback) = session
-                .with_typing(context, pi::ask(state.pi_session, &text))
+                .with_typing(
+                    context,
+                    pi::ask(&cwd, state.pi_session, &text, config.timeout()),
+                )
                 .await
                 .map(|answer| (answer, false))
                 .unwrap_or_else(|error| {
@@ -69,14 +117,9 @@ pub(crate) async fn run(client: &Client, mut state: State) -> Result<()> {
     }
 }
 
-fn reset_conversation(text: &str, session: &mut Uuid) -> Option<&'static str> {
-    let reply = match text.trim() {
-        "/new" => "New conversation started.",
-        "/quit" | "/exit" => "Conversation ended. Your next message will start a new one.",
-        _ => return None,
-    };
-    *session = Uuid::new_v4();
-    Some(reply)
+fn start_new(state: &mut State) -> Result<()> {
+    state.pi_session = Uuid::new_v4();
+    state::save(state)
 }
 
 fn limit_reply(text: &str) -> String {
@@ -94,26 +137,6 @@ fn limit_reply(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn conversation_commands_replace_the_session() {
-        let mut session = Uuid::new_v4();
-        for command in [" /new ", "/quit", "/exit"] {
-            let previous = session;
-            assert!(reset_conversation(command, &mut session).is_some());
-            assert_ne!(session, previous);
-        }
-    }
-
-    #[test]
-    fn ordinary_messages_leave_the_session_unchanged() {
-        let original = Uuid::new_v4();
-        let mut session = original;
-        for text in ["Hello", "What does /new do?", "/exit now", "/new\nHello"] {
-            assert!(reset_conversation(text, &mut session).is_none());
-            assert_eq!(session, original);
-        }
-    }
 
     #[test]
     fn long_replies_keep_utf8_and_length_limit() {

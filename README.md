@@ -1,45 +1,65 @@
 # wechat-pi-bot
 
-Rust 写的微信 iLink → Pi Agent 前台，只接收扫码者的私聊文本。无需 OpenClaw 或公网 Webhook。
+English · [简体中文](README.zh.md)
 
-## 配置
+A small Rust bridge that turns WeChat (iLink) private chats into a front end for the local Pi coding agent. Only text messages from the account owner are handled; replies go back to the same chat, and other chats and groups are ignored. No OpenClaw or public webhook is needed.
 
-桥接本身不需要配置文件，使用本机已配置的 Pi 默认模型。Pi 在桥接进程的启动目录运行，从本机配置读取模型；微信文本会发送给该模型提供商。
+## Requirements
 
-## 运行
+- macOS or Linux
+- Rust 1.89+
+- Pi 1.10 CLI, already signed in to a model
 
-在 macOS 或 Linux 上安装 Rust（1.89+）和 `pi`（使用 Pi 1.10 的 CLI），先检查 Pi 能回复：
+## Setup
 
 ```sh
-pi --print --no-session '请回复 OK'
-cargo run --release -- login
-cargo run --release -- run
+pi --print --no-session 'Reply OK'
+cargo run --release -- login   # scan the QR code with WeChat
+cargo run --release -- run     # start listening
 ```
 
-可用 `cargo run --release -- --help` 查看命令说明。
+Run `login` and `run` from the same directory, and keep the machine awake while the bot runs. If the WeChat session expires, stop `run` and scan again.
 
-`login` 和 `run` 要在同一目录执行。用手机微信扫描 `login` 显示的二维码并确认绑定，然后在刚绑定的 **微信 ClawBot** 私聊发消息。只有扫码者的私聊文本会被处理，回复发回该会话；其他人的私聊和群聊会被忽略。运行期间需要保持机器开机。微信会话过期时，停止 `run` 再重新扫码；每次成功扫码会新建一个 Pi 会话。
+## Configuration
 
-- `.ilink/` 自动保存微信登录凭证、轮询游标、Pi 会话和锁文件，不要提交、分享或手动修改。
-- 运行日志写入 `/tmp/wechat-pi-bot-<UID>/wechat-pi-bot_rCURRENT.log`，`<UID>` 是运行账户的用户 ID。日志按天轮转并清理超过 7 天的文件；系统也可能提前清理 `/tmp`。日志不记录聊天正文或登录凭证，Pi 会话文件仍保存在 `.ilink/`。
-- 生成回复期间会尝试显示微信输入状态，回复前取消；输入状态接口失败不影响文字回复。
-- 串行处理文本，长回复会截断，不支持群聊、媒体、主动推送或多人白名单。
+`run` reads an optional [`config.toml`](config.toml) from the startup directory. Changes apply after a restart; missing keys use the defaults below.
 
-## Pi Agent 权限
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `pi.timeout_secs` | `7200` | Maximum wait for one Pi reply |
+| `pi.working_directory` | `.` | Initial Pi working directory, relative to the startup directory; a `/cd` selection takes precedence |
+| `log.directory` | Platform log directory | Log folder, relative to the startup directory |
+| `log.retain_days` | `7` | Days to keep rotated logs |
+| `log.max_size_mib` | `20` | Rotate a log file once it reaches this size |
 
-`run` 默认使用本机 Pi 的工具和配置，不需要额外开关。桥接不禁用文件读写、Shell、扩展、MCP、技能或项目上下文，也不替 Pi 改变项目的信任设置。你可以在微信里发「读取 README.md 并总结启动步骤」或「运行项目测试并汇报结果」。Pi 从启动目录运行，每轮等待最多 10 分钟；微信只接收最终正文。原有登录状态可继续使用，旧版纯聊天历史不会作为 Agent 上下文加载。
+The bundled config writes logs to `logs/`. Pi keeps using the model configured on this machine.
 
-**这不是沙箱。** Pi 以运行机器上的当前用户身份执行，工具可以访问工作目录以外的资源。桥接不会逐次向你请求批准。请妥善保护绑定的微信账号；消息及工具读取的内容可能发给配置的模型提供商。
+## Chat commands
 
-为避免进程重启后重放工具操作，机器人在处理前保存该批游标。若这一批执行中断或回复发送失败，未完成的消息不会自动补跑；请先确认操作结果再决定是否重发。
+Send these in the bound private chat:
 
-## 微信对话命令
+- `/help` or `/h` – show available commands
+- `/ls` – list files and folders in the current directory
+- `/cd <directory>` – change the Pi working directory (starts a new conversation); names with spaces work, e.g. `/cd My Project`
+- `/clear` – delete the stored Pi history for this conversation and start over
+- `/new` – start a new conversation
+- `/quit` or `/exit` – end the conversation; the next message starts a new one
 
-在已绑定的私聊里单独发送：
+`/clear` only removes local Pi session files. It cannot delete messages inside the WeChat app, because the iLink API offers no such call.
 
-- `/new`：开始新对话，不再沿用旧上下文。
-- `/quit` 或 `/exit`：结束当前对话；下一条普通消息会开始新对话，机器人继续运行。
+The selected working directory is saved in `.wechat-pi-bot/state.toml` and survives restarts.
 
-切换记录会立即保存，重启不会恢复旧上下文。这些命令不会删除本地 Pi 历史记录。
+## Files
 
-微信接口参考：[Tencent/openclaw-weixin](https://github.com/Tencent/openclaw-weixin) 2.4.10。
+- `.wechat-pi-bot/state.toml` – WeChat credentials, polling cursor, current session ID and working directory. Never commit or share it. Releases before the rename kept this state in `.ilink/`, which is migrated automatically on startup.
+- `.wechat-pi-bot/pi-agent-sessions/` – Pi conversation records.
+- `logs/` – runtime logs, ignored by Git. They contain no chat text or credentials.
+
+## Notes
+
+- Pi runs with the current user's permissions and its configured tools. **This is not a sandbox** and there is no per-command approval, so only bind an account you trust.
+- Messages and any files Pi reads may be sent to the configured model provider.
+- Messages are handled one at a time, and replies longer than 4000 bytes are truncated.
+- The bot claims a message batch before running Pi, so a crash or a failed send does not replay side effects; unfinished messages are not retried automatically.
+
+WeChat iLink reference: [Tencent/openclaw-weixin](https://github.com/Tencent/openclaw-weixin) 2.4.10.

@@ -13,7 +13,7 @@ const CHANNEL_VERSION: &str = "2.4.10";
 const CLIENT_VERSION: &str = "132106"; // iLink packs major, minor and patch into three bytes.
 const BASE_INFO: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Credentials {
     pub(super) base: String,
     pub(super) token: String,
@@ -136,17 +136,17 @@ struct BotConfig {
 
 pub(crate) struct Session<'a> {
     client: &'a Client,
-    credentials: &'a Credentials,
+    credentials: Credentials,
     updates_url: Url,
     poll_ms: u64,
 }
 
 impl<'a> Session<'a> {
-    pub(crate) fn new(client: &'a Client, credentials: &'a Credentials) -> Result<Self> {
+    pub(crate) fn new(client: &'a Client, credentials: Credentials) -> Result<Self> {
         Ok(Self {
             client,
-            credentials,
             updates_url: endpoint(&credentials.base, "ilink/bot/getupdates")?,
+            credentials,
             poll_ms: 35_000,
         })
     }
