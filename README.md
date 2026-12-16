@@ -51,7 +51,7 @@ The selected working directory is saved in `.wechat-pi-bot/state.toml` and survi
 
 ## Files
 
-- `.wechat-pi-bot/state.toml` – WeChat credentials, polling cursor, current session ID and working directory. Never commit or share it. Releases before the rename kept this state in `.ilink/`, which is migrated automatically on startup.
+- `.wechat-pi-bot/state.toml` – WeChat credentials, polling cursor, current session ID and working directory. Never commit or share it.
 - `.wechat-pi-bot/pi-agent-sessions/` – Pi conversation records.
 - `logs/` – runtime logs, ignored by Git. They contain no chat text or credentials.
 

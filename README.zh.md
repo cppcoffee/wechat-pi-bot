@@ -51,7 +51,7 @@ cargo run --release -- run     # 开始监听私聊
 
 ## 文件
 
-- `.wechat-pi-bot/state.toml`：微信登录凭证、轮询游标、当前会话 ID 和工作目录。不要提交或分享。旧版本使用的 `.ilink/` 会在启动时自动迁移，无需重新扫码。
+- `.wechat-pi-bot/state.toml`：微信登录凭证、轮询游标、当前会话 ID 和工作目录。不要提交或分享。
 - `.wechat-pi-bot/pi-agent-sessions/`：Pi 对话记录。
 - `logs/`：运行日志，已排除在 Git 之外，不记录聊天正文或登录凭证。
 

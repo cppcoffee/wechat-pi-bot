@@ -3,7 +3,6 @@ use std::{
     io::{self, IsTerminal},
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -41,14 +40,6 @@ pub(crate) fn start(config: &LogConfig) -> Result<LoggerHandle> {
         )
         .start()
         .context("Could not initialize the bot run log")?;
-
-    // Rotation is triggered by writes, including on days with no incoming messages.
-    tokio::spawn(async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
-            log::info!("Bot is running");
-        }
-    });
     Ok(handle)
 }
 
