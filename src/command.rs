@@ -12,7 +12,7 @@ use crate::{
 pub(crate) const HELP: &str = "Commands:
 /help, /h - show commands
 /ls - list files
-/cd <dir> - change working directory (new conversation)
+/cd <dir> - change working directory (new conversation, unique name prefix ok)
 /clear - delete stored history
 /new, /n - new conversation
 /restart, /r - restart the bot

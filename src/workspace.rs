@@ -22,8 +22,7 @@ pub(crate) fn resolve_directory(base: &Path, path: &Path) -> Result<PathBuf> {
         !path.as_os_str().is_empty(),
         "Directory path must not be empty"
     );
-    let path = base
-        .join(path)
+    let path = complete(base, path)?
         .canonicalize()
         .context("Could not resolve the directory")?;
     ensure!(path.is_dir(), "Path is not a directory");
@@ -32,6 +31,26 @@ pub(crate) fn resolve_directory(base: &Path, path: &Path) -> Result<PathBuf> {
         "Directory path must be valid UTF-8"
     );
     Ok(path)
+}
+
+/// Resolves `path` against `base`, accepting a unique directory name prefix.
+fn complete(base: &Path, path: &Path) -> Result<PathBuf> {
+    let exact = base.join(path);
+    if exact.exists() {
+        return Ok(exact);
+    }
+    let prefix = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut found = fs::read_dir(base)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    ensure!(
+        found.len() <= 1,
+        "No unique directory starts with {prefix:?}"
+    );
+    Ok(found.pop().unwrap_or(exact))
 }
 
 pub(crate) fn list(cwd: &Path) -> Result<String> {
@@ -80,6 +99,13 @@ mod tests {
         assert!(list(&root).unwrap().ends_with("Project Files/\nREADME.md"));
         assert_eq!(change(&root, "Project Files").unwrap(), subdir);
         assert_eq!(change(&root, "\"Project Files\"").unwrap(), subdir);
+        assert_eq!(change(&root, "Pro").unwrap(), subdir);
+        fs::create_dir(root.join("Program")).unwrap();
+        assert!(change(&root, "Pr").is_err());
+        fs::create_dir(root.join("src")).unwrap();
+        fs::create_dir(root.join("src-old")).unwrap();
+        assert_eq!(change(&root, "src").unwrap(), root.join("src"));
+        assert_eq!(change(&root, "src-o").unwrap(), root.join("src-old"));
         assert_eq!(change(&subdir, "..").unwrap(), root);
         assert!(list(&subdir).unwrap().contains("(empty directory)"));
         for name in ["", "README.md", "missing"] {

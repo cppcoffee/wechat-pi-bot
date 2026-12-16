@@ -87,6 +87,7 @@ impl Session {
                 None
             });
         let Some(ticket) = ticket.as_deref() else {
+            log::warn!("WeChat returned no typing ticket; sending without the typing indicator");
             return task.await;
         };
         tokio::pin!(task);
@@ -151,15 +152,15 @@ impl Session {
             .filter(|ticket| !ticket.trim().is_empty()))
     }
 
-    async fn send_typing(&self, ticket: &str, status: u8) -> Result<()> {
-        self.post(endpoint(&self.credentials.base, "ilink/bot/sendtyping")?)
-            .timeout(Duration::from_secs(10))
-            .json(&typing_payload(&self.credentials.owner, ticket, status))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(reqwest::Error::without_url)?;
-        Ok(())
+    async fn send_typing(&self, ticket: &str, state: u8) -> Result<()> {
+        let status: ApiStatus = decode(
+            self.post(endpoint(&self.credentials.base, "ilink/bot/sendtyping")?)
+                .timeout(Duration::from_secs(10))
+                .json(&typing_payload(&self.credentials.owner, ticket, state)),
+        )
+        .await
+        .context("Could not update the WeChat typing indicator")?;
+        status.check()
     }
 
     fn post(&self, url: Url) -> RequestBuilder {
