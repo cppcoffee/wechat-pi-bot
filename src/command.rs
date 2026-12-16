@@ -3,7 +3,7 @@ pub(crate) const HELP: &str = "Commands:
 /cd <directory> - switch the Pi working directory (starts a new conversation)
 /clear - delete this conversation's stored Pi history and start over; messages in the WeChat app cannot be deleted by the bot
 /new - start a new conversation
-/quit or /exit - end the conversation
+/quit, /q or /exit - end the conversation
 /help or /h - show this help";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,7 +24,7 @@ impl<'a> Command<'a> {
             "/ls" => Some(Self::List),
             "/clear" => Some(Self::Clear),
             "/new" => Some(Self::New),
-            "/quit" | "/exit" => Some(Self::Quit),
+            "/quit" | "/q" | "/exit" => Some(Self::Quit),
             _ => text
                 .strip_prefix("/cd")
                 .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
@@ -46,6 +46,7 @@ mod tests {
             ("/clear", Command::Clear),
             ("/new", Command::New),
             ("/quit", Command::Quit),
+            ("/q", Command::Quit),
             ("/exit", Command::Quit),
             ("/cd Project Files", Command::Change("Project Files")),
             ("/cd\u{3000}子目录", Command::Change("子目录")),

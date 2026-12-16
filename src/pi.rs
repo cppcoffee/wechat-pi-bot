@@ -9,9 +9,7 @@ use crate::state::STATE_DIR;
 
 const AGENT_SESSION_DIR: &str = "pi-agent-sessions";
 
-const AGENT_SYSTEM_PROMPT: &str = "You are a Pi coding agent replying to the project owner in WeChat. \
-Use the available tools when needed and respond in the user's language. \
-Do not expose credentials in replies. Return only the final user-facing response, not raw tool-call markup.";
+const SHORT_REPLY_PROMPT: &str = "Keep replies as short as possible for a WeChat chat window.";
 
 pub(crate) async fn ask(
     cwd: &Path,
@@ -65,7 +63,7 @@ async fn ask_in(
             "--mode",
             "json",
             "--append-system-prompt",
-            AGENT_SYSTEM_PROMPT,
+            SHORT_REPLY_PROMPT,
             "--session-dir",
         ])
         .arg(session_dir)

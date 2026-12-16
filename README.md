@@ -43,7 +43,7 @@ Send these in the bound private chat:
 - `/cd <directory>` – change the Pi working directory (starts a new conversation); names with spaces work, e.g. `/cd My Project`
 - `/clear` – delete the stored Pi history for this conversation and start over
 - `/new` – start a new conversation
-- `/quit` or `/exit` – end the conversation; the next message starts a new one
+- `/quit`, `/q` or `/exit` – end the conversation; the next message starts a new one
 
 `/clear` only removes local Pi session files. It cannot delete messages inside the WeChat app, because the iLink API offers no such call.
 
@@ -59,7 +59,7 @@ The selected working directory is saved in `.wechat-pi-bot/state.toml` and survi
 
 - Pi runs with the current user's permissions and its configured tools. **This is not a sandbox** and there is no per-command approval, so only bind an account you trust.
 - Messages and any files Pi reads may be sent to the configured model provider.
-- Messages are handled one at a time, and replies longer than 4000 bytes are truncated.
+- Messages are handled one at a time. Replies are kept short for the chat window, and anything over 4000 bytes is truncated.
 - The bot claims a message batch before running Pi, so a crash or a failed send does not replay side effects; unfinished messages are not retried automatically.
 
 WeChat iLink reference: [Tencent/openclaw-weixin](https://github.com/Tencent/openclaw-weixin) 2.4.10.
