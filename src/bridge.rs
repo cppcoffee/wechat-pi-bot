@@ -16,7 +16,7 @@ use crate::{
 const PI_FALLBACK_REPLY: &str = "Pi did not return a usable reply. \
     Check whether your request made changes before retrying.";
 
-const BUSY_REPLY: &str = "Pi is still working. Send /stop to abort.";
+const BUSY_REPLY: &str = "Pi is still working. Send /esc to abort.";
 
 pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) -> Result<()> {
     let mut cwd = match &state.working_directory {
@@ -71,7 +71,7 @@ async fn next_messages(session: &Session<'_>, state: &mut State) -> Result<Vec<(
 fn command_reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> Result<String> {
     Ok(match command {
         Command::Help => command::HELP.to_owned(),
-        Command::Stop => "Pi is not running anything.".to_owned(),
+        Command::Esc => "Pi is not running anything.".to_owned(),
         Command::List => {
             workspace::list(cwd).unwrap_or_else(|error| format!("Could not list files: {error:#}"))
         }
@@ -108,7 +108,7 @@ fn command_reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> Resu
     })
 }
 
-/// Runs one Pi turn and keeps listening, so `/stop` reaches Pi while it is still working.
+/// Runs one Pi turn and keeps listening, so `/esc` reaches Pi while it is still working.
 async fn ask(
     session: &Session<'_>,
     state: &mut State,
@@ -134,7 +134,7 @@ async fn ask(
                     messages = next_messages(session, state) => {
                         for (context, text) in messages? {
                             match Command::parse(&text) {
-                                Some(Command::Stop) => run.abort().await?,
+                                Some(Command::Esc) => run.abort().await?,
                                 _ => session.send_reply(&context, BUSY_REPLY).await?,
                             }
                         }
