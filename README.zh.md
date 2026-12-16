@@ -45,6 +45,8 @@ cargo run --release -- run     # 开始监听私聊
 - `/new`：新对话
 - `/restart`：重启
 - `/esc`：中断当前回答
+- `/skill`：列出技能
+- `/skill <名称> [参数]`：启用技能
 - `/quit`、`/q`、`/exit`：结束对话
 
 `/clear` 只删除本机 Pi 会话文件，**无法删除微信客户端里的历史消息**，iLink 接口没有提供这类能力。

@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -70,7 +71,12 @@ pub(crate) fn load() -> Result<State> {
 fn load_from(dir: &Path) -> Result<State> {
     let contents = fs::read_to_string(dir.join(STATE_FILE))
         .context("Could not read WeChat credentials. Run wechat-pi-bot login first")?;
-    let state = toml::from_str::<State>(&contents)
+    // Older builds stored plain TOML; keep reading it and rewrite encoded on next save.
+    let decoded = STANDARD
+        .decode(contents.trim())
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    let state = toml::from_str::<State>(decoded.as_deref().unwrap_or(&contents))
         .map_err(|_| anyhow::anyhow!("Invalid state.toml. Run wechat-pi-bot login again"))?;
     state.credentials.validate()?;
     Ok(state)
@@ -83,7 +89,7 @@ pub(crate) fn save(state: &State) -> Result<()> {
 fn save_to(dir: &Path, state: &State) -> Result<()> {
     let text = toml::to_string(state).context("Could not serialize iLink state")?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(STANDARD.encode(text).as_bytes())?;
     file.as_file().sync_all()?;
     file.persist(dir.join(STATE_FILE))
         .context("Could not save iLink state")?;
@@ -117,6 +123,17 @@ mod tests {
         let reloaded = load_from(dir.path()).unwrap();
         assert_eq!(reloaded.working_directory, Some(selected));
         assert_eq!(reloaded.pi_session, state.pi_session);
+    }
+
+    #[test]
+    fn state_file_is_not_plain_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let state: State = serde_json::from_value(sample_state()).unwrap();
+        save_to(dir.path(), &state).unwrap();
+        let contents = fs::read_to_string(dir.path().join(STATE_FILE)).unwrap();
+        assert!(!contents.contains("test-token"));
+        assert!(!contents.contains("token"));
+        assert!(load_from(dir.path()).is_ok());
     }
 
     #[test]

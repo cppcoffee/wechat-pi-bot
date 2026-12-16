@@ -13,7 +13,9 @@ pub(crate) const HELP: &str = "Commands:
 /new - new conversation
 /restart - restart the bot
 /esc - abort current reply
-/quit, /q, /exit - end conversation";
+/quit, /q, /exit - end conversation
+/skill - list skills
+/skill <name> [args] - use a skill";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
@@ -25,6 +27,7 @@ pub(crate) enum Command<'a> {
     Restart,
     Esc,
     Quit,
+    Skill(&'a str),
 }
 
 impl<'a> Command<'a> {
@@ -38,10 +41,18 @@ impl<'a> Command<'a> {
             "/restart" => Some(Self::Restart),
             "/esc" => Some(Self::Esc),
             "/quit" | "/q" | "/exit" => Some(Self::Quit),
-            _ => text
-                .strip_prefix("/cd")
-                .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-                .map(|rest| Self::Change(rest.trim())),
+            _ => {
+                let argument = |prefix| {
+                    text.strip_prefix(prefix)
+                        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+                        .map(str::trim)
+                };
+                if let Some(name) = argument("/cd") {
+                    Some(Self::Change(name))
+                } else {
+                    argument("/skill").map(Self::Skill)
+                }
+            }
         }
     }
 }
@@ -85,6 +96,7 @@ pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> R
             start_new(state)?;
             "Conversation ended. Your next message will start a new one.".to_owned()
         }
+        Command::Skill(_) => "Use /skill <name> to use a skill.".to_owned(),
     })
 }
 
@@ -113,6 +125,8 @@ mod tests {
             ("/cd Project Files", Command::Change("Project Files")),
             ("/cd\u{3000}子目录", Command::Change("子目录")),
             ("/cd", Command::Change("")),
+            ("/skill", Command::Skill("")),
+            ("/skill demo", Command::Skill("demo")),
         ] {
             assert_eq!(Command::parse(text), Some(expected), "{text}");
         }

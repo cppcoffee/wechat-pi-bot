@@ -1,4 +1,4 @@
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{fs, path::Path, process::Stdio};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -6,7 +6,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
     sync::oneshot,
-    time::{Instant, timeout_at},
+    time::{Duration, Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
 
@@ -41,6 +41,61 @@ impl Run {
             .await
             .context("Could not ask Pi to abort")
     }
+}
+
+/// Lists skills Pi itself loads for this working directory.
+pub(crate) async fn skills(cwd: &Path) -> Result<Vec<String>> {
+    let mut child = Command::new("pi")
+        .current_dir(cwd)
+        .args(["--mode", "rpc", "--no-session"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("Could not start Pi. Make sure pi is on your PATH")?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("Could not open Pi's standard input")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("Could not read Pi's standard output")?;
+    stdin
+        .write_all(b"{\"id\":\"skills\",\"type\":\"get_commands\"}\n")
+        .await
+        .context("Could not ask Pi for its commands")?;
+    let mut lines = BufReader::new(stdout).lines();
+    let names = timeout(Duration::from_secs(30), async {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .context("Could not read Pi's output")?
+                .context("Pi closed its output before listing skills")?;
+            let event = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+            if event["type"] == "response" && event["command"] == "get_commands" {
+                ensure!(event["success"] == true, "Pi could not list its commands");
+                break Ok(event["data"]["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|command| {
+                        command["source"] == "skill"
+                            && command["sourceInfo"]["scope"] == "user"
+                    })
+                    .filter_map(|command| {
+                        command["name"].as_str()?.strip_prefix("skill:").map(str::to_owned)
+                    })
+                    .collect());
+            }
+        }
+    })
+    .await
+    .context("Timed out waiting for Pi to list skills")??;
+    drop(stdin);
+    Ok(names)
 }
 
 pub(crate) async fn start(
@@ -85,7 +140,7 @@ async fn start_in(
     cwd: &Path,
     session_dir: &Path,
     session: Uuid,
-    text: &str,
+    prompt: &str,
     reply_timeout: Duration,
 ) -> Result<Run> {
     let mut child = Command::new("pi")
@@ -115,8 +170,7 @@ async fn start_in(
         .take()
         .context("Could not read Pi's standard output")?;
     // Send chat as data, separate from CLI flags, @file arguments and slash commands.
-    let prompt =
-        json!({"id": "1", "type": "prompt", "message": format!("WeChat message:\n{text}")});
+    let prompt = json!({"id": "1", "type": "prompt", "message": prompt});
     stdin
         .write_all(format!("{prompt}\n").as_bytes())
         .await
@@ -211,7 +265,8 @@ mod tests {
 
     /// Tests that need a real Pi reuse the temporary directory as its session directory.
     async fn one_turn(dir: &Path, session: Uuid, text: &str) -> String {
-        let mut run = start_in(dir, dir, session, text, Duration::from_secs(120))
+        let prompt = format!("WeChat message:\n{text}");
+        let mut run = start_in(dir, dir, session, &prompt, Duration::from_secs(120))
             .await
             .unwrap();
         run.wait().await.unwrap()

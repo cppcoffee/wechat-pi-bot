@@ -45,6 +45,8 @@ Send these in the bound private chat:
 - `/new` – new conversation
 - `/restart` – restart the bot
 - `/esc` – abort current reply
+- `/skill` – list skills
+- `/skill <name> [args]` – use a skill
 - `/quit`, `/q`, `/exit` – end conversation
 
 `/clear` only removes local Pi session files. It cannot delete messages inside the WeChat app, because the iLink API offers no such call.

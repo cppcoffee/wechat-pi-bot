@@ -41,12 +41,45 @@ pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) ->
                         .exec();
                     return Err(error).context("Could not restart the bot");
                 }
+                Some(Command::Skill(argument)) => {
+                    let (name, args) = argument
+                        .split_once(char::is_whitespace)
+                        .map_or((argument, ""), |(name, args)| (name, args.trim()));
+                    let reply = match pi::skills(&cwd).await {
+                        Err(error) => format!("Could not load skills: {error:#}"),
+                        Ok(skills) if argument.is_empty() => {
+                            if skills.is_empty() {
+                                "No skills found.".to_owned()
+                            } else {
+                                format!("Skills:\n{}", skills.join("\n"))
+                            }
+                        }
+                        Ok(skills) if !skills.iter().any(|skill| skill == name) => {
+                            format!(
+                                "Unknown skill: {name}. Send /skill to list all skills."
+                            )
+                        }
+                        Ok(_) => {
+                            let prompt = if args.is_empty() {
+                                format!("/skill:{name}")
+                            } else {
+                                format!("/skill:{name} {args}")
+                            };
+                            ask(&session, &mut state, &cwd, config, &context, &prompt).await?;
+                            continue;
+                        }
+                    };
+                    session.send_reply(&context, &limit_reply(&reply)).await?;
+                }
                 Some(command) => {
                     let reply = command::reply(command, &mut state, &mut cwd)?;
                     session.send_reply(&context, &limit_reply(&reply)).await?;
                     log::info!("WeChat accepted the command reply");
                 }
-                None => ask(&session, &mut state, &cwd, config, &context, &text).await?,
+                None => {
+                    let prompt = format!("WeChat message:\n{text}");
+                    ask(&session, &mut state, &cwd, config, &context, &prompt).await?;
+                }
             }
         }
     }
@@ -84,9 +117,9 @@ async fn ask(
     cwd: &Path,
     config: &PiConfig,
     context: &str,
-    text: &str,
+    prompt: &str,
 ) -> Result<()> {
-    let mut run = pi::start(cwd, state.pi_session, text, config.timeout()).await?;
+    let mut run = pi::start(cwd, state.pi_session, prompt, config.timeout()).await?;
     let started = Instant::now();
     log::info!("Received a private text message; requesting a Pi reply");
 
