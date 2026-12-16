@@ -1,12 +1,7 @@
-use std::{
-    os::unix::process::CommandExt,
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::{os::unix::process::CommandExt, path::Path, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
-use uuid::Uuid;
 
 use crate::{
     command::{self, Command},
@@ -14,7 +9,6 @@ use crate::{
     ilink::Session,
     pi,
     state::{self, State},
-    workspace,
 };
 
 const PI_FALLBACK_REPLY: &str = "Pi did not return a usable reply. \
@@ -48,7 +42,7 @@ pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) ->
                     return Err(error).context("Could not restart the bot");
                 }
                 Some(command) => {
-                    let reply = command_reply(command, &mut state, &mut cwd)?;
+                    let reply = command::reply(command, &mut state, &mut cwd)?;
                     session.send_reply(&context, &limit_reply(&reply)).await?;
                     log::info!("WeChat accepted the command reply");
                 }
@@ -81,47 +75,6 @@ async fn next_messages(session: &Session<'_>, state: &mut State) -> Result<Vec<(
         ),
     }
     Ok(messages)
-}
-
-fn command_reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> Result<String> {
-    Ok(match command {
-        Command::Help => command::HELP.to_owned(),
-        Command::Esc => "Pi is not running anything.".to_owned(),
-        Command::List => {
-            workspace::list(cwd).unwrap_or_else(|error| format!("Could not list files: {error:#}"))
-        }
-        Command::Change(name) => match workspace::change(cwd, name) {
-            Ok(path) if path == *cwd => format!("Already in: {}", cwd.display()),
-            Ok(path) => {
-                *cwd = path;
-                state.working_directory = Some(cwd.clone());
-                start_new(state)?;
-                format!(
-                    "Working directory: {}\nStarted a new Pi conversation.",
-                    cwd.display()
-                )
-            }
-            Err(error) => format!("Could not change directory: {error:#}"),
-        },
-        Command::Clear => {
-            let cleared = pi::clear_conversation(state.pi_session)
-                .map(|removed| format!("Removed {removed} stored Pi session file(s)."))
-                .unwrap_or_else(|error| format!("Could not remove stored Pi history: {error:#}"));
-            start_new(state)?;
-            format!(
-                "Conversation cleared. {cleared}\nMessages in the WeChat app cannot be deleted by the bot.\nStarted a new Pi conversation."
-            )
-        }
-        Command::New => {
-            start_new(state)?;
-            "New conversation started.".to_owned()
-        }
-        Command::Restart => "Restarting the bot.".to_owned(),
-        Command::Quit => {
-            start_new(state)?;
-            "Conversation ended. Your next message will start a new one.".to_owned()
-        }
-    })
 }
 
 /// Runs one Pi turn and keeps listening, so `/esc` reaches Pi while it is still working.
@@ -166,11 +119,6 @@ async fn ask(
         started.elapsed().as_millis()
     );
     Ok(())
-}
-
-fn start_new(state: &mut State) -> Result<()> {
-    state.pi_session = Uuid::new_v4();
-    state::save(state)
 }
 
 fn limit_reply(text: &str) -> String {

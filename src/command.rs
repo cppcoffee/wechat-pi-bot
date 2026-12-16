@@ -1,3 +1,10 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use uuid::Uuid;
+
+use crate::{pi, state::{self, State}, workspace};
+
 pub(crate) const HELP: &str = "Commands:
 /ls - list files and directories in the current directory
 /cd <directory> - switch the Pi working directory (starts a new conversation)
@@ -37,6 +44,53 @@ impl<'a> Command<'a> {
                 .map(|rest| Self::Change(rest.trim())),
         }
     }
+}
+
+/// Handles commands that only need local state; `/restart` is handled by the bridge.
+pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> Result<String> {
+    Ok(match command {
+        Command::Help => HELP.to_owned(),
+        Command::Esc => "Pi is not running anything.".to_owned(),
+        Command::List => {
+            workspace::list(cwd).unwrap_or_else(|error| format!("Could not list files: {error:#}"))
+        }
+        Command::Change(name) => match workspace::change(cwd, name) {
+            Ok(path) if path == *cwd => format!("Already in: {}", cwd.display()),
+            Ok(path) => {
+                *cwd = path;
+                state.working_directory = Some(cwd.clone());
+                start_new(state)?;
+                format!(
+                    "Working directory: {}\nStarted a new Pi conversation.",
+                    cwd.display()
+                )
+            }
+            Err(error) => format!("Could not change directory: {error:#}"),
+        },
+        Command::Clear => {
+            let cleared = pi::clear_conversation(state.pi_session)
+                .map(|removed| format!("Removed {removed} stored Pi session file(s)."))
+                .unwrap_or_else(|error| format!("Could not remove stored Pi history: {error:#}"));
+            start_new(state)?;
+            format!(
+                "Conversation cleared. {cleared}\nMessages in the WeChat app cannot be deleted by the bot.\nStarted a new Pi conversation."
+            )
+        }
+        Command::New => {
+            start_new(state)?;
+            "New conversation started.".to_owned()
+        }
+        Command::Restart => "Restarting the bot.".to_owned(),
+        Command::Quit => {
+            start_new(state)?;
+            "Conversation ended. Your next message will start a new one.".to_owned()
+        }
+    })
+}
+
+fn start_new(state: &mut State) -> Result<()> {
+    state.pi_session = Uuid::new_v4();
+    state::save(state)
 }
 
 #[cfg(test)]
