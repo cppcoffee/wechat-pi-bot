@@ -1,12 +1,10 @@
-use std::{cell::Cell, future::Future, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Client, RequestBuilder, Url, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use tokio::time::{MissedTickBehavior, interval, sleep};
-use uuid::Uuid;
 
 pub(super) const BASE: &str = "https://ilinkai.weixin.qq.com";
 const ALLOWED_HOSTS: [&str; 1] = ["ilinkai.weixin.qq.com"];
@@ -55,13 +53,13 @@ pub(crate) fn client() -> Result<Client> {
 }
 
 #[derive(Deserialize)]
-struct ApiStatus {
+pub(super) struct ApiStatus {
     ret: Option<i32>,
     errcode: Option<i32>,
 }
 
 impl ApiStatus {
-    fn check(&self) -> Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         let (ret, code) = (self.ret.unwrap_or(0), self.errcode.unwrap_or(0));
         ensure!(
             ret != -14 && code != -14,
@@ -78,10 +76,10 @@ impl ApiStatus {
 #[derive(Deserialize)]
 pub(crate) struct Updates {
     #[serde(flatten)]
-    status: ApiStatus,
+    pub(super) status: ApiStatus,
     #[serde(rename = "get_updates_buf")]
     pub(crate) cursor: Option<String>,
-    longpolling_timeout_ms: Option<u64>,
+    pub(super) longpolling_timeout_ms: Option<u64>,
     #[serde(default, rename = "msgs")]
     pub(crate) messages: Vec<Message>,
 }
@@ -109,7 +107,7 @@ struct TextItem {
 }
 
 impl Message {
-    fn owner_text(&self, owner: &str) -> Option<(&str, String)> {
+    pub(super) fn owner_text(&self, owner: &str) -> Option<(&str, String)> {
         if self.from_user_id.as_deref() != Some(owner)
             || self.message_type != Some(1)
             || self.group_id.as_deref().is_some_and(|id| !id.is_empty())
@@ -125,162 +123,6 @@ impl Message {
             .collect::<Vec<_>>()
             .join("\n");
         (!text.is_empty()).then_some((context, text))
-    }
-}
-
-#[derive(Deserialize)]
-struct BotConfig {
-    #[serde(flatten)]
-    status: ApiStatus,
-    typing_ticket: Option<String>,
-}
-
-pub(crate) struct Session<'a> {
-    client: &'a Client,
-    credentials: Credentials,
-    updates_url: Url,
-    poll_ms: Cell<u64>,
-}
-
-impl<'a> Session<'a> {
-    pub(crate) fn new(client: &'a Client, credentials: Credentials) -> Result<Self> {
-        Ok(Self {
-            client,
-            updates_url: endpoint(&credentials.base, "ilink/bot/getupdates")?,
-            credentials,
-            poll_ms: Cell::new(35_000),
-        })
-    }
-
-    pub(crate) async fn poll(&self, cursor: &str) -> Result<Updates> {
-        loop {
-            let request = self
-                .post(self.updates_url.clone())
-                .timeout(Duration::from_millis(self.poll_ms.get()))
-                .json(&json!({"get_updates_buf": cursor, "base_info": base_info()}));
-            let updates: Updates = match decode(request).await {
-                Ok(updates) => updates,
-                Err(error) if error.is_timeout() => continue,
-                Err(error)
-                    if error.is_connect()
-                        || error.is_body()
-                        || error
-                            .status()
-                            .is_some_and(|s| s.is_server_error() || s.as_u16() == 429) =>
-                {
-                    log::warn!(
-                        "WeChat long polling failed temporarily. Retrying in 3 seconds: {error}"
-                    );
-                    sleep(Duration::from_secs(3)).await;
-                    continue;
-                }
-                Err(error) => return Err(error).context("WeChat long polling failed"),
-            };
-            updates.status.check()?;
-            self.poll_ms.set(
-                updates
-                    .longpolling_timeout_ms
-                    .filter(|ms| *ms > 0)
-                    .unwrap_or(self.poll_ms.get())
-                    .clamp(1000, 120_000),
-            );
-            return Ok(updates);
-        }
-    }
-
-    pub(crate) fn owner_text<'message>(
-        &self,
-        message: &'message Message,
-    ) -> Option<(&'message str, String)> {
-        message.owner_text(&self.credentials.owner)
-    }
-
-    pub(crate) async fn with_typing<T>(&self, context: &str, task: impl Future<Output = T>) -> T {
-        let ticket = self
-            .fetch_typing_ticket(context)
-            .await
-            .unwrap_or_else(|error| {
-                log::warn!("{error:#}");
-                None
-            });
-        let Some(ticket) = ticket.as_deref() else {
-            return task.await;
-        };
-        tokio::pin!(task);
-        if let Err(error) = self.send_typing(ticket, 1).await {
-            log::warn!("Could not show the WeChat typing indicator: {error:#}");
-            return task.await;
-        }
-        let mut interval = interval(Duration::from_secs(5));
-        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        interval.tick().await;
-        let result = loop {
-            tokio::select! {
-                result = &mut task => break result,
-                _ = interval.tick() => {
-                    if let Err(error) = self.send_typing(ticket, 1).await {
-                        log::warn!("Could not refresh the WeChat typing indicator: {error:#}");
-                    }
-                }
-            }
-        };
-        if let Err(error) = self.send_typing(ticket, 2).await {
-            log::warn!("Could not clear the WeChat typing indicator: {error:#}");
-        }
-        result
-    }
-
-    pub(crate) async fn send_reply(&self, context: &str, answer: &str) -> Result<()> {
-        let url = endpoint(&self.credentials.base, "ilink/bot/sendmessage")?;
-        let payload = json!({
-            "base_info": base_info(),
-            "msg": {
-                "from_user_id": "",
-                "to_user_id": self.credentials.owner,
-                "client_id": Uuid::new_v4().to_string(),
-                "message_type": 2,
-                "message_state": 2,
-                "context_token": context,
-                "item_list": [{"type": 1, "text_item": {"text": answer}}],
-            },
-        });
-        let status: ApiStatus = decode(self.post(url).json(&payload))
-            .await
-            .context("Could not send the WeChat reply")?;
-        status.check()
-    }
-
-    async fn fetch_typing_ticket(&self, context: &str) -> Result<Option<String>> {
-        let config: BotConfig = decode(
-            self.post(endpoint(&self.credentials.base, "ilink/bot/getconfig")?)
-                .timeout(Duration::from_secs(10))
-                .json(&json!({
-                    "ilink_user_id": self.credentials.owner,
-                    "context_token": context,
-                    "base_info": base_info(),
-                })),
-        )
-        .await
-        .context("Could not get the WeChat typing indicator settings")?;
-        config.status.check()?;
-        Ok(config
-            .typing_ticket
-            .filter(|ticket| !ticket.trim().is_empty()))
-    }
-
-    async fn send_typing(&self, ticket: &str, status: u8) -> Result<()> {
-        self.post(endpoint(&self.credentials.base, "ilink/bot/sendtyping")?)
-            .timeout(Duration::from_secs(10))
-            .json(&typing_payload(&self.credentials.owner, ticket, status))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(reqwest::Error::without_url)?;
-        Ok(())
-    }
-
-    fn post(&self, url: Url) -> RequestBuilder {
-        post(self.client, url).bearer_auth(&self.credentials.token)
     }
 }
 
@@ -323,11 +165,11 @@ pub(super) async fn decode<T: DeserializeOwned>(
     result.map_err(reqwest::Error::without_url)
 }
 
-fn base_info() -> Value {
+pub(super) fn base_info() -> Value {
     json!({"channel_version": CHANNEL_VERSION, "bot_agent": BASE_INFO})
 }
 
-fn typing_payload(owner: &str, ticket: &str, status: u8) -> Value {
+pub(super) fn typing_payload(owner: &str, ticket: &str, status: u8) -> Value {
     json!({
         "ilink_user_id": owner,
         "typing_ticket": ticket,

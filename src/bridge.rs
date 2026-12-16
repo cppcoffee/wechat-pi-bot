@@ -92,7 +92,7 @@ pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) ->
 }
 
 /// Claims one batch of messages before any work runs, so a failed reply cannot replay side effects.
-async fn next_messages(session: &Session<'_>, state: &mut State) -> Result<Vec<(String, String)>> {
+async fn next_messages(session: &Session, state: &mut State) -> Result<Vec<(String, String)>> {
     let updates = session.poll(&state.cursor).await?;
     let mut messages = updates
         .messages
@@ -121,7 +121,7 @@ async fn next_messages(session: &Session<'_>, state: &mut State) -> Result<Vec<(
 
 /// Runs one Pi turn and keeps listening, so `/esc` reaches Pi while it is still working.
 async fn ask(
-    session: &Session<'_>,
+    session: &Session,
     state: &mut State,
     cwd: &Path,
     config: &PiConfig,
