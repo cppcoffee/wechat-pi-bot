@@ -6,14 +6,14 @@ use uuid::Uuid;
 use crate::{pi, state::{self, State}, workspace};
 
 pub(crate) const HELP: &str = "Commands:
-/ls - list files and directories in the current directory
-/cd <directory> - switch the Pi working directory (starts a new conversation)
-/clear - delete this conversation's stored Pi history and start over; messages in the WeChat app cannot be deleted by the bot
-/new - start a new conversation
-/restart - stop this bot and start it again
-/esc - abort the reply Pi is working on
-/quit, /q or /exit - end the conversation
-/help or /h - show this help";
+/help, /h - show commands
+/ls - list files
+/cd <dir> - change working directory (new conversation)
+/clear - delete stored history
+/new - new conversation
+/restart - restart the bot
+/esc - abort current reply
+/quit, /q, /exit - end conversation";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {

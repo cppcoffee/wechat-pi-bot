@@ -38,14 +38,14 @@ The bundled config writes logs to `logs/`. Pi keeps using the model configured o
 
 Send these in the bound private chat:
 
-- `/help` or `/h` – show available commands
-- `/ls` – list files and folders in the current directory
-- `/cd <directory>` – change the Pi working directory (starts a new conversation); names with spaces work, e.g. `/cd My Project`
-- `/clear` – delete the stored Pi history for this conversation and start over
-- `/new` – start a new conversation
-- `/restart` – restart the bot in place with `execve`: same PID, and the state lock is released and re-taken
-- `/esc` – abort the reply Pi is working on, like pressing Esc in Pi (Pi answers `Operation aborted`); other messages sent meanwhile get a busy notice
-- `/quit`, `/q` or `/exit` – end the conversation; the next message starts a new one
+- `/help`, `/h` – show commands
+- `/ls` – list files
+- `/cd <dir>` – change working directory (new conversation)
+- `/clear` – delete stored history
+- `/new` – new conversation
+- `/restart` – restart the bot
+- `/esc` – abort current reply
+- `/quit`, `/q`, `/exit` – end conversation
 
 `/clear` only removes local Pi session files. It cannot delete messages inside the WeChat app, because the iLink API offers no such call.
 
