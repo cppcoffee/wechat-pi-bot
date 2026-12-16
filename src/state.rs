@@ -1,7 +1,7 @@
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -69,7 +69,16 @@ pub(crate) fn load() -> Result<State> {
 }
 
 fn load_from(dir: &Path) -> Result<State> {
-    let contents = fs::read_to_string(dir.join(STATE_FILE))
+    let path = dir.join(STATE_FILE);
+    let metadata = fs::symlink_metadata(&path)
+        .context("Could not read WeChat credentials. Run wechat-pi-bot login first")?;
+    ensure!(
+        metadata.is_file()
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.permissions().mode() & 0o077 == 0,
+        "{STATE_FILE} must be a private file owned by the current user. Run wechat-pi-bot login again"
+    );
+    let contents = fs::read_to_string(&path)
         .context("Could not read WeChat credentials. Run wechat-pi-bot login first")?;
     // Older builds stored plain TOML; keep reading it and rewrite encoded on next save.
     let decoded = STANDARD
@@ -140,11 +149,28 @@ mod tests {
     fn corrupt_toml_does_not_log_secrets() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
-        fs::write(path.join(STATE_FILE), "token = unquoted-secret").unwrap();
+        let file = path.join(STATE_FILE);
+        fs::write(&file, "token = unquoted-secret").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
 
         let error = load_from(path).err().unwrap();
         assert!(error.to_string().contains("Invalid state.toml"));
         assert!(!format!("{error:#}").contains("unquoted-secret"));
+    }
+
+    #[test]
+    fn permissive_or_symlinked_state_file_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let state: State = serde_json::from_value(sample_state()).unwrap();
+        save_to(dir.path(), &state).unwrap();
+        let path = dir.path().join(STATE_FILE);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_from(dir.path()).is_err());
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let link_dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&path, link_dir.path().join(STATE_FILE)).unwrap();
+        assert!(load_from(link_dir.path()).is_err());
     }
 
     #[test]

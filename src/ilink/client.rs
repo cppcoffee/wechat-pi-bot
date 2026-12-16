@@ -9,6 +9,7 @@ use tokio::time::{MissedTickBehavior, interval, sleep};
 use uuid::Uuid;
 
 pub(super) const BASE: &str = "https://ilinkai.weixin.qq.com";
+const ALLOWED_HOSTS: [&str; 1] = ["ilinkai.weixin.qq.com"];
 const CHANNEL_VERSION: &str = "2.4.10";
 const CLIENT_VERSION: &str = "132106"; // iLink packs major, minor and patch into three bytes.
 const BASE_INFO: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
@@ -292,7 +293,7 @@ pub(super) fn endpoint(base: &str, path: &str) -> Result<Url> {
     let host = base.host_str().unwrap_or_default();
     ensure!(
         base.scheme() == "https"
-            && host.ends_with(".weixin.qq.com")
+            && ALLOWED_HOSTS.contains(&host)
             && base.port().is_none()
             && base.username().is_empty()
             && base.password().is_none()
@@ -366,6 +367,7 @@ mod tests {
             "https://ilinkai.weixin.qq.com.example.org",
             "https://ilinkai.weixin.qq.com@evil.test",
             "https://evil.test/?a=weixin.qq.com",
+            "https://evil.weixin.qq.com",
         ] {
             assert!(endpoint(base, "ilink/bot/getupdates").is_err(), "{base}");
         }

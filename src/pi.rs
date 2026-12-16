@@ -82,11 +82,13 @@ pub(crate) async fn skills(cwd: &Path) -> Result<Vec<String>> {
                     .into_iter()
                     .flatten()
                     .filter(|command| {
-                        command["source"] == "skill"
-                            && command["sourceInfo"]["scope"] == "user"
+                        command["source"] == "skill" && command["sourceInfo"]["scope"] == "user"
                     })
                     .filter_map(|command| {
-                        command["name"].as_str()?.strip_prefix("skill:").map(str::to_owned)
+                        command["name"]
+                            .as_str()?
+                            .strip_prefix("skill:")
+                            .map(str::to_owned)
                     })
                     .collect());
             }

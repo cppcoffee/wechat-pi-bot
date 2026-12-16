@@ -3,7 +3,11 @@ use std::path::PathBuf;
 use anyhow::Result;
 use uuid::Uuid;
 
-use crate::{pi, state::{self, State}, workspace};
+use crate::{
+    pi,
+    state::{self, State},
+    workspace,
+};
 
 pub(crate) const HELP: &str = "Commands:
 /help, /h - show commands

@@ -16,6 +16,10 @@ const PI_FALLBACK_REPLY: &str = "Pi did not return a usable reply. \
 
 const BUSY_REPLY: &str = "Pi is still working. Send /esc to abort.";
 const RESTART_REPLY: &str = "Restarting the bot.";
+const TOO_LONG_REPLY: &str = "Message too long (limit 10000 bytes).";
+const TOO_MANY_REPLY: &str = "Too many messages at once. Send them again.";
+const MAX_MESSAGE_BYTES: usize = 10_000;
+const MAX_BATCH: usize = 10;
 
 pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) -> Result<()> {
     let mut cwd = match &state.working_directory {
@@ -30,6 +34,10 @@ pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) ->
 
     loop {
         for (context, text) in next_messages(&session, &mut state).await? {
+            if text.len() > MAX_MESSAGE_BYTES {
+                session.send_reply(&context, TOO_LONG_REPLY).await?;
+                continue;
+            }
             match Command::parse(&text) {
                 Some(Command::Restart) => {
                     session.send_reply(&context, RESTART_REPLY).await?;
@@ -55,9 +63,7 @@ pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) ->
                             }
                         }
                         Ok(skills) if !skills.iter().any(|skill| skill == name) => {
-                            format!(
-                                "Unknown skill: {name}. Send /skill to list all skills."
-                            )
+                            format!("Unknown skill: {name}. Send /skill to list all skills.")
                         }
                         Ok(_) => {
                             let prompt = if args.is_empty() {
@@ -88,12 +94,15 @@ pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) ->
 /// Claims one batch of messages before any work runs, so a failed reply cannot replay side effects.
 async fn next_messages(session: &Session<'_>, state: &mut State) -> Result<Vec<(String, String)>> {
     let updates = session.poll(&state.cursor).await?;
-    let messages = updates
+    let mut messages = updates
         .messages
         .iter()
         .filter_map(|message| session.owner_text(message))
         .map(|(context, text)| (context.to_owned(), text))
         .collect::<Vec<_>>();
+    for (context, _) in messages.split_off(messages.len().min(MAX_BATCH)) {
+        session.send_reply(&context, TOO_MANY_REPLY).await?;
+    }
     match updates
         .cursor
         .filter(|cursor| !cursor.is_empty() && *cursor != state.cursor)
