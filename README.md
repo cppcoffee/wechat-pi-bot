@@ -42,9 +42,9 @@ Send these in the bound private chat:
 - `/ls` – list files
 - `/cd <dir>` – change working directory (new conversation)
 - `/clear` – delete stored history
-- `/new` – new conversation
-- `/restart` – restart the bot
-- `/esc` – abort current reply
+- `/new`, `/n` – new conversation
+- `/restart`, `/r` – restart the bot
+- `/esc`, `/e` – abort current reply
 - `/skill` – list skills
 - `/skill <name> [args]` – use a skill
 - `/quit`, `/q`, `/exit` – end conversation

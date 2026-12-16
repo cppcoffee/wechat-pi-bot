@@ -14,9 +14,9 @@ pub(crate) const HELP: &str = "Commands:
 /ls - list files
 /cd <dir> - change working directory (new conversation)
 /clear - delete stored history
-/new - new conversation
-/restart - restart the bot
-/esc - abort current reply
+/new, /n - new conversation
+/restart, /r - restart the bot
+/esc, /e - abort current reply
 /quit, /q, /exit - end conversation
 /skill - list skills
 /skill <name> [args] - use a skill";
@@ -41,9 +41,9 @@ impl<'a> Command<'a> {
             "/h" | "/help" => Some(Self::Help),
             "/ls" => Some(Self::List),
             "/clear" => Some(Self::Clear),
-            "/new" => Some(Self::New),
-            "/restart" => Some(Self::Restart),
-            "/esc" => Some(Self::Esc),
+            "/new" | "/n" => Some(Self::New),
+            "/restart" | "/r" => Some(Self::Restart),
+            "/esc" | "/e" => Some(Self::Esc),
             "/quit" | "/q" | "/exit" => Some(Self::Quit),
             _ => {
                 let argument = |prefix| {
