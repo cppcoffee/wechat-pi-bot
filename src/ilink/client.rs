@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::{cell::Cell, future::Future, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -138,7 +138,7 @@ pub(crate) struct Session<'a> {
     client: &'a Client,
     credentials: Credentials,
     updates_url: Url,
-    poll_ms: u64,
+    poll_ms: Cell<u64>,
 }
 
 impl<'a> Session<'a> {
@@ -147,15 +147,15 @@ impl<'a> Session<'a> {
             client,
             updates_url: endpoint(&credentials.base, "ilink/bot/getupdates")?,
             credentials,
-            poll_ms: 35_000,
+            poll_ms: Cell::new(35_000),
         })
     }
 
-    pub(crate) async fn poll(&mut self, cursor: &str) -> Result<Updates> {
+    pub(crate) async fn poll(&self, cursor: &str) -> Result<Updates> {
         loop {
             let request = self
                 .post(self.updates_url.clone())
-                .timeout(Duration::from_millis(self.poll_ms))
+                .timeout(Duration::from_millis(self.poll_ms.get()))
                 .json(&json!({"get_updates_buf": cursor, "base_info": base_info()}));
             let updates: Updates = match decode(request).await {
                 Ok(updates) => updates,
@@ -176,11 +176,13 @@ impl<'a> Session<'a> {
                 Err(error) => return Err(error).context("WeChat long polling failed"),
             };
             updates.status.check()?;
-            self.poll_ms = updates
-                .longpolling_timeout_ms
-                .filter(|ms| *ms > 0)
-                .unwrap_or(self.poll_ms)
-                .clamp(1000, 120_000);
+            self.poll_ms.set(
+                updates
+                    .longpolling_timeout_ms
+                    .filter(|ms| *ms > 0)
+                    .unwrap_or(self.poll_ms.get())
+                    .clamp(1000, 120_000),
+            );
             return Ok(updates);
         }
     }

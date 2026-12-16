@@ -1,8 +1,13 @@
 use std::{fs, path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
-use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, Command},
+    sync::oneshot,
+    time::{Instant, timeout_at},
+};
 use uuid::Uuid;
 
 use crate::state::STATE_DIR;
@@ -11,16 +16,43 @@ const AGENT_SESSION_DIR: &str = "pi-agent-sessions";
 
 const SHORT_REPLY_PROMPT: &str = "Keep replies as short as possible for a WeChat chat window.";
 
-pub(crate) async fn ask(
+/// What Pi's own interface shows after an aborted turn.
+pub(crate) const ABORTED_REPLY: &str = "Operation aborted";
+
+/// One Pi turn in RPC mode: the prompt is on stdin, so `abort` can interrupt it like Esc.
+pub(crate) struct Run {
+    _child: Child,
+    stdin: ChildStdin,
+    reply: oneshot::Receiver<Result<String>>,
+    deadline: Instant,
+}
+
+impl Run {
+    pub(crate) async fn wait(&mut self) -> Result<String> {
+        timeout_at(self.deadline, &mut self.reply)
+            .await
+            .context("Timed out waiting for Pi to reply")?
+            .context("Pi stopped before replying")?
+    }
+
+    pub(crate) async fn abort(&mut self) -> Result<()> {
+        self.stdin
+            .write_all(b"{\"type\":\"abort\"}\n")
+            .await
+            .context("Could not ask Pi to abort")
+    }
+}
+
+pub(crate) async fn start(
     cwd: &Path,
     session: Uuid,
     text: &str,
     reply_timeout: Duration,
-) -> Result<String> {
+) -> Result<Run> {
     let session_dir = std::env::current_dir()?
         .join(STATE_DIR)
         .join(AGENT_SESSION_DIR);
-    ask_in(cwd, &session_dir, session, text, reply_timeout).await
+    start_in(cwd, &session_dir, session, text, reply_timeout).await
 }
 
 pub(crate) fn clear_conversation(session: Uuid) -> Result<usize> {
@@ -49,19 +81,18 @@ fn clear_conversation_in(dir: &Path, session: Uuid) -> Result<usize> {
     Ok(removed)
 }
 
-async fn ask_in(
+async fn start_in(
     cwd: &Path,
     session_dir: &Path,
     session: Uuid,
     text: &str,
     reply_timeout: Duration,
-) -> Result<String> {
+) -> Result<Run> {
     let mut child = Command::new("pi")
         .current_dir(cwd)
         .args([
-            "--print",
             "--mode",
-            "json",
+            "rpc",
             "--append-system-prompt",
             SHORT_REPLY_PROMPT,
             "--session-dir",
@@ -79,25 +110,51 @@ async fn ask_in(
         .stdin
         .take()
         .context("Could not open Pi's standard input")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("Could not read Pi's standard output")?;
     // Send chat as data, separate from CLI flags, @file arguments and slash commands.
-    let prompt = format!("WeChat message:\n{text}");
-    let output = timeout(reply_timeout, async {
-        let (written, output) = tokio::join!(
-            async move { stdin.write_all(prompt.as_bytes()).await },
-            child.wait_with_output()
-        );
-        let output = output?;
-        ensure!(
-            output.status.success(),
-            "Pi failed ({}). Check whether its default model is available on this machine",
-            output.status
-        );
-        written?;
-        Ok::<_, anyhow::Error>(output)
+    let prompt =
+        json!({"id": "1", "type": "prompt", "message": format!("WeChat message:\n{text}")});
+    stdin
+        .write_all(format!("{prompt}\n").as_bytes())
+        .await
+        .context("Could not send the message to Pi")?;
+
+    let (sender, reply) = oneshot::channel();
+    tokio::spawn(async move {
+        let _ = sender.send(collect_reply(BufReader::new(stdout)).await);
+    });
+    Ok(Run {
+        _child: child,
+        stdin,
+        reply,
+        deadline: Instant::now() + reply_timeout,
     })
-    .await
-    .context("Timed out waiting for Pi to reply")??;
-    final_reply(&String::from_utf8(output.stdout).context("Pi output was not valid UTF-8")?)
+}
+
+/// Reads one turn's event stream until `agent_settled`, then keeps only the final reply.
+async fn collect_reply<R: tokio::io::AsyncBufRead + Unpin>(reader: R) -> Result<String> {
+    let mut lines = reader.lines();
+    let mut output = String::new();
+    loop {
+        let line = lines
+            .next_line()
+            .await
+            .context("Could not read Pi's output")?
+            .context("Pi closed its output before replying")?;
+        output.push_str(&line);
+        output.push('\n');
+        let event = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        if event["type"] == "agent_settled" {
+            return if event["aborted"] == true {
+                Ok(ABORTED_REPLY.to_owned())
+            } else {
+                final_reply(&output)
+            };
+        }
+    }
 }
 
 fn final_reply(output: &str) -> Result<String> {
@@ -151,6 +208,51 @@ fn has_dsml_marker(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests that need a real Pi reuse the temporary directory as its session directory.
+    async fn one_turn(dir: &Path, session: Uuid, text: &str) -> String {
+        let mut run = start_in(dir, dir, session, text, Duration::from_secs(120))
+            .await
+            .unwrap();
+        run.wait().await.unwrap()
+    }
+
+    /// Feeds a synthetic event stream through the same reader Pi's stdout goes through.
+    async fn reply_from(stream: &str) -> Result<String> {
+        collect_reply(BufReader::new(stream.as_bytes())).await
+    }
+
+    fn turn(text: &str) -> String {
+        serde_json::json!({
+            "type": "agent_end",
+            "messages": [{"role": "assistant", "stopReason": "stop",
+                          "content": [{"type": "text", "text": text}]}],
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn an_aborted_turn_reports_the_same_text_as_pi() {
+        let stream = format!(
+            "{{ \"type\": \"message_end\", \"message\": {{}} }}\n{}\n{{\"type\":\"agent_settled\",\"aborted\":true}}\n",
+            serde_json::json!({"type": "agent_end", "messages": []})
+        );
+        assert_eq!(reply_from(&stream).await.unwrap(), ABORTED_REPLY);
+    }
+
+    #[tokio::test]
+    async fn a_settled_turn_returns_only_its_final_text() {
+        let stream = format!(
+            "{{\"type\":\"agent_end\",\"willRetry\":true,\"messages\":[]}}\n{}\n{{\"type\":\"agent_settled\",\"aborted\":false}}\n",
+            turn("done")
+        );
+        assert_eq!(reply_from(&stream).await.unwrap(), "done");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_before_settling_is_an_error() {
+        assert!(reply_from(&format!("{}\n", turn("half"))).await.is_err());
+    }
 
     #[test]
     fn only_final_assistant_text_becomes_the_reply() {
@@ -230,29 +332,48 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires Pi and aborts a real model turn"]
+    async fn aborting_a_turn_returns_the_same_text_as_pi() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Uuid::new_v4();
+        let mut run = start_in(
+            dir.path(),
+            dir.path(),
+            session,
+            "Use the bash tool to run: sleep 30; echo done. Then reply with the output.",
+            Duration::from_secs(120),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        run.abort().await.unwrap();
+        assert_eq!(run.wait().await.unwrap(), ABORTED_REPLY);
+        // The session stays usable after an abort.
+        assert!(
+            !one_turn(dir.path(), session, "Reply with exactly OK.")
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     #[ignore = "requires Pi and sends synthetic prompts to the configured model"]
     async fn real_pi_returns_only_final_text_and_resumes_the_session() {
         let dir = tempfile::tempdir().unwrap();
         let session = Uuid::new_v4();
-        let first = ask_in(
-            dir.path(),
+        let first = one_turn(
             dir.path(),
             session,
             "Remember the code PI_REPLY_7294. Reply with exactly PI_REPLY_7294 and nothing else.",
-            Duration::from_secs(120),
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(first, "PI_REPLY_7294");
-        let second = ask_in(
-            dir.path(),
+        let second = one_turn(
             dir.path(),
             session,
             "Reply with exactly the code from the previous turn, without any other text.",
-            Duration::from_secs(120),
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(second, "PI_REPLY_7294");
     }
 
@@ -269,15 +390,7 @@ mod tests {
             input.display(),
             output.display()
         );
-        let reply = ask_in(
-            dir.path(),
-            dir.path(),
-            Uuid::new_v4(),
-            &prompt,
-            Duration::from_secs(120),
-        )
-        .await
-        .unwrap();
+        let reply = one_turn(dir.path(), Uuid::new_v4(), &prompt).await;
         assert_eq!(
             std::fs::read_to_string(output).unwrap(),
             "PI_AGENT_FILE_4521\n"
