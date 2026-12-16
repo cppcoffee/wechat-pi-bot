@@ -1,6 +1,10 @@
-use std::{path::Path, path::PathBuf, time::Instant};
+use std::{
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use reqwest::Client;
 use uuid::Uuid;
 
@@ -17,6 +21,7 @@ const PI_FALLBACK_REPLY: &str = "Pi did not return a usable reply. \
     Check whether your request made changes before retrying.";
 
 const BUSY_REPLY: &str = "Pi is still working. Send /esc to abort.";
+const RESTART_REPLY: &str = "Restarting the bot.";
 
 pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) -> Result<()> {
     let mut cwd = match &state.working_directory {
@@ -32,6 +37,16 @@ pub(crate) async fn run(client: &Client, mut state: State, config: &PiConfig) ->
     loop {
         for (context, text) in next_messages(&session, &mut state).await? {
             match Command::parse(&text) {
+                Some(Command::Restart) => {
+                    session.send_reply(&context, RESTART_REPLY).await?;
+                    log::info!("Restart requested from WeChat");
+                    // execve keeps the PID and drops the state lock (the fd is close-on-exec),
+                    // so the new image takes it over with no hand-off race.
+                    let error = std::process::Command::new(std::env::current_exe()?)
+                        .arg("run")
+                        .exec();
+                    return Err(error).context("Could not restart the bot");
+                }
                 Some(command) => {
                     let reply = command_reply(command, &mut state, &mut cwd)?;
                     session.send_reply(&context, &limit_reply(&reply)).await?;
@@ -101,6 +116,7 @@ fn command_reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> Resu
             start_new(state)?;
             "New conversation started.".to_owned()
         }
+        Command::Restart => "Restarting the bot.".to_owned(),
         Command::Quit => {
             start_new(state)?;
             "Conversation ended. Your next message will start a new one.".to_owned()

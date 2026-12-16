@@ -43,6 +43,7 @@ Send these in the bound private chat:
 - `/cd <directory>` – change the Pi working directory (starts a new conversation); names with spaces work, e.g. `/cd My Project`
 - `/clear` – delete the stored Pi history for this conversation and start over
 - `/new` – start a new conversation
+- `/restart` – restart the bot in place with `execve`: same PID, and the state lock is released and re-taken
 - `/esc` – abort the reply Pi is working on, like pressing Esc in Pi (Pi answers `Operation aborted`); other messages sent meanwhile get a busy notice
 - `/quit`, `/q` or `/exit` – end the conversation; the next message starts a new one
 

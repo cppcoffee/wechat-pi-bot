@@ -3,6 +3,7 @@ pub(crate) const HELP: &str = "Commands:
 /cd <directory> - switch the Pi working directory (starts a new conversation)
 /clear - delete this conversation's stored Pi history and start over; messages in the WeChat app cannot be deleted by the bot
 /new - start a new conversation
+/restart - stop this bot and start it again
 /esc - abort the reply Pi is working on
 /quit, /q or /exit - end the conversation
 /help or /h - show this help";
@@ -14,6 +15,7 @@ pub(crate) enum Command<'a> {
     Change(&'a str),
     Clear,
     New,
+    Restart,
     Esc,
     Quit,
 }
@@ -26,6 +28,7 @@ impl<'a> Command<'a> {
             "/ls" => Some(Self::List),
             "/clear" => Some(Self::Clear),
             "/new" => Some(Self::New),
+            "/restart" => Some(Self::Restart),
             "/esc" => Some(Self::Esc),
             "/quit" | "/q" | "/exit" => Some(Self::Quit),
             _ => text
@@ -48,6 +51,7 @@ mod tests {
             ("/ls", Command::List),
             ("/clear", Command::Clear),
             ("/new", Command::New),
+            ("/restart", Command::Restart),
             ("/esc", Command::Esc),
             ("/quit", Command::Quit),
             ("/q", Command::Quit),
