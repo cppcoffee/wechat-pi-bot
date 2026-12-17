@@ -1,4 +1,7 @@
-use std::{cell::Cell, time::Duration};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use reqwest::{Client, RequestBuilder, Url};
@@ -11,6 +14,15 @@ use super::client::{
     ApiStatus, Credentials, Message, Updates, base_info, decode, endpoint, post, typing_payload,
 };
 
+fn temporary(error: &reqwest::Error) -> bool {
+    error.is_timeout()
+        || error.is_connect()
+        || error.is_body()
+        || error
+            .status()
+            .is_some_and(|s| s.is_server_error() || s.as_u16() == 429)
+}
+
 #[derive(Deserialize)]
 struct BotConfig {
     #[serde(flatten)]
@@ -18,11 +30,14 @@ struct BotConfig {
     typing_ticket: Option<String>,
 }
 
+const POLL_MARGIN_MS: u64 = 15_000;
+
 pub(crate) struct Session {
     client: Client,
     credentials: Credentials,
     updates_url: Url,
     poll_ms: Cell<u64>,
+    last_poll_log: Cell<Instant>,
 }
 
 impl Session {
@@ -32,27 +47,24 @@ impl Session {
             updates_url: endpoint(&credentials.base, "ilink/bot/getupdates")?,
             credentials,
             poll_ms: Cell::new(35_000),
+            last_poll_log: Cell::new(Instant::now()),
         })
     }
 
     pub(crate) async fn poll(&self, cursor: &str) -> Result<Updates> {
         loop {
+            let timeout_ms = self.poll_ms.get() + POLL_MARGIN_MS;
+            let started = Instant::now();
             let request = self
                 .post(self.updates_url.clone())
-                .timeout(Duration::from_millis(self.poll_ms.get()))
+                .timeout(Duration::from_millis(timeout_ms))
                 .json(&json!({"get_updates_buf": cursor, "base_info": base_info()}));
             let updates: Updates = match decode(request).await {
                 Ok(updates) => updates,
-                Err(error) if error.is_timeout() => continue,
-                Err(error)
-                    if error.is_connect()
-                        || error.is_body()
-                        || error
-                            .status()
-                            .is_some_and(|s| s.is_server_error() || s.as_u16() == 429) =>
-                {
+                Err(error) if temporary(&error) => {
                     log::warn!(
-                        "WeChat long polling failed temporarily. Retrying in 3 seconds: {error}"
+                        "WeChat poll failed (elapsed_ms={}, timeout_ms={timeout_ms}): {error}; retrying in 3s",
+                        started.elapsed().as_millis(),
                     );
                     sleep(Duration::from_secs(3)).await;
                     continue;
@@ -60,6 +72,16 @@ impl Session {
                 Err(error) => return Err(error).context("WeChat long polling failed"),
             };
             updates.status.check()?;
+            if !updates.messages.is_empty()
+                || self.last_poll_log.get().elapsed() >= Duration::from_secs(60)
+            {
+                log::info!(
+                    "WeChat poll OK (messages={}, elapsed_ms={}, timeout_ms={timeout_ms})",
+                    updates.messages.len(),
+                    started.elapsed().as_millis()
+                );
+                self.last_poll_log.set(Instant::now());
+            }
             self.poll_ms.set(
                 updates
                     .longpolling_timeout_ms
@@ -79,59 +101,69 @@ impl Session {
     }
 
     pub(crate) async fn with_typing<T>(&self, context: &str, task: impl Future<Output = T>) -> T {
-        let ticket = self
-            .fetch_typing_ticket(context)
-            .await
-            .unwrap_or_else(|error| {
-                log::warn!("{error:#}");
-                None
-            });
-        let Some(ticket) = ticket.as_deref() else {
-            log::warn!("WeChat returned no typing ticket; sending without the typing indicator");
-            return task.await;
+        let mut ticket = None;
+        let result = tokio::select! {
+            result = task => result,
+            () = self.refresh_typing(context, &mut ticket) => unreachable!("typing never completes"),
         };
-        tokio::pin!(task);
-        if let Err(error) = self.send_typing(ticket, 1).await {
-            log::warn!("Could not show the WeChat typing indicator: {error:#}");
-            return task.await;
-        }
-        let mut interval = interval(Duration::from_secs(5));
-        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        interval.tick().await;
-        let result = loop {
-            tokio::select! {
-                result = &mut task => break result,
-                _ = interval.tick() => {
-                    if let Err(error) = self.send_typing(ticket, 1).await {
-                        log::warn!("Could not refresh the WeChat typing indicator: {error:#}");
-                    }
+        if let Some(ticket) = ticket {
+            match tokio::time::timeout(Duration::from_secs(1), self.send_typing(&ticket, 2)).await {
+                Ok(Ok(())) => (),
+                Ok(Err(error)) => {
+                    log::warn!("Could not clear the WeChat typing indicator: {error:#}")
                 }
+                Err(_) => log::warn!("Timed out clearing the WeChat typing indicator"),
             }
-        };
-        if let Err(error) = self.send_typing(ticket, 2).await {
-            log::warn!("Could not clear the WeChat typing indicator: {error:#}");
         }
         result
     }
 
-    pub(crate) async fn send_reply(&self, context: &str, answer: &str) -> Result<()> {
+    async fn refresh_typing(&self, context: &str, ticket: &mut Option<String>) {
+        *ticket = match self.fetch_typing_ticket(context).await {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!("Could not get a WeChat typing ticket: {error:#}");
+                None
+            }
+        };
+        if let Some(ticket) = ticket {
+            let mut timer = interval(Duration::from_secs(5));
+            timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                timer.tick().await;
+                if let Err(error) = self.send_typing(ticket, 1).await {
+                    log::warn!("Could not show the WeChat typing indicator: {error:#}");
+                    break;
+                }
+            }
+        }
+        std::future::pending().await
+    }
+
+    pub(crate) async fn send_reply(&self, id: Uuid, context: &str, answer: &str) -> Result<()> {
         let url = endpoint(&self.credentials.base, "ilink/bot/sendmessage")?;
         let payload = json!({
             "base_info": base_info(),
             "msg": {
                 "from_user_id": "",
                 "to_user_id": self.credentials.owner,
-                "client_id": Uuid::new_v4().to_string(),
+                "client_id": id.to_string(),
                 "message_type": 2,
                 "message_state": 2,
                 "context_token": context,
                 "item_list": [{"type": 1, "text_item": {"text": answer}}],
             },
         });
-        let status: ApiStatus = decode(self.post(url).json(&payload))
-            .await
-            .context("Could not send the WeChat reply")?;
-        status.check()
+        loop {
+            match decode::<ApiStatus>(self.post(url.clone()).json(&payload)).await {
+                Ok(status) => return status.check(),
+                Err(error) if temporary(&error) => {
+                    log::warn!("WeChat reply {id} failed temporarily; retrying in 3s: {error}");
+                    sleep(Duration::from_secs(3)).await;
+                }
+                Err(error) => return Err(error).context("Could not send the WeChat reply"),
+            }
+        }
     }
 
     async fn fetch_typing_ticket(&self, context: &str) -> Result<Option<String>> {

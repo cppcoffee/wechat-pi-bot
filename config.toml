@@ -1,7 +1,7 @@
 # Changes take effect the next time the bot starts.
 
 [pi]
-timeout_secs = 7200
+idle_timeout_secs = 7200
 working_directory = "."
 
 [log]

@@ -22,14 +22,16 @@ pub(crate) struct Config {
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct PiConfig {
-    timeout_secs: u64,
+    // Retain compatibility with configs written before the timeout became an idle timeout.
+    #[serde(alias = "timeout_secs")]
+    idle_timeout_secs: u32,
     working_directory: Option<PathBuf>,
 }
 
 impl Default for PiConfig {
     fn default() -> Self {
         Self {
-            timeout_secs: 7200,
+            idle_timeout_secs: 7200,
             working_directory: None,
         }
     }
@@ -42,8 +44,8 @@ impl PiConfig {
             .context("Invalid pi.working_directory")
     }
 
-    pub(crate) fn timeout(&self) -> Duration {
-        Duration::from_secs(self.timeout_secs)
+    pub(crate) fn idle_timeout(&self) -> Duration {
+        Duration::from_secs(u64::from(self.idle_timeout_secs))
     }
 }
 
@@ -86,8 +88,8 @@ impl Config {
     fn parse(contents: &str) -> Result<Self> {
         let config: Self = toml::from_str(contents)?;
         ensure!(
-            config.pi.timeout_secs > 0,
-            "pi.timeout_secs must be positive"
+            config.pi.idle_timeout_secs > 0,
+            "pi.idle_timeout_secs must be positive",
         );
         ensure!(
             config.log.retain_days > 0,
@@ -113,7 +115,7 @@ mod tests {
     #[test]
     fn empty_config_uses_defaults() {
         let config = Config::parse("").unwrap();
-        assert_eq!(config.pi.timeout(), Duration::from_secs(7200));
+        assert_eq!(config.pi.idle_timeout(), Duration::from_secs(7200));
         assert_eq!(config.log.retain_days, 7);
         assert_eq!(config.log.max_size_bytes().unwrap(), 20 * 1024 * 1024);
         assert!(config.log.directory.is_none());
@@ -126,17 +128,24 @@ mod tests {
     #[test]
     fn accepts_overrides_and_rejects_invalid_settings() {
         let config = Config::parse(
-            "[pi]\ntimeout_secs = 3600\nworking_directory = '.'\n[log]\nretain_days = 14\ndirectory = 'logs/archive'\nmax_size_mib = 32",
+            "[pi]\nidle_timeout_secs = 3600\nworking_directory = '.'\n[log]\nretain_days = 14\ndirectory = 'logs/archive'\nmax_size_mib = 32",
         )
         .unwrap();
-        assert_eq!(config.pi.timeout(), Duration::from_secs(3600));
+        assert_eq!(config.pi.idle_timeout(), Duration::from_secs(3600));
         assert!(config.pi.working_directory().unwrap().is_absolute());
         assert_eq!(config.log.retain_days, 14);
         assert_eq!(config.log.max_size_bytes().unwrap(), 32 * 1024 * 1024);
         assert!(Config::parse("[log]\nmax_size_mib = 0").is_err());
         assert!(Config::parse("[log]\nmax_size_mib = 17592186044416").is_err());
         assert_eq!(config.log.directory, Some(PathBuf::from("logs/archive")));
-        assert!(Config::parse("[pi]\ntimeout_secs = 0").is_err());
+        assert!(Config::parse("[pi]\nidle_timeout_secs = 0").is_err());
+        assert_eq!(
+            Config::parse("[pi]\ntimeout_secs = 60")
+                .unwrap()
+                .pi
+                .idle_timeout(),
+            Duration::from_secs(60)
+        );
         assert!(Config::parse("[log]\nretain_days = 0").is_err());
         assert!(Config::parse("[log]\ndirectory = ''").is_err());
         assert!(Config::parse("[log]\nretention = 7").is_err());

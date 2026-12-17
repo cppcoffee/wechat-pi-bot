@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -23,6 +24,35 @@ pub(crate) struct State {
     pub(crate) cursor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) working_directory: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub(crate) inbox: VecDeque<Delivery>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub(crate) outbox: VecDeque<Outgoing>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Outgoing {
+    pub(crate) id: Uuid,
+    pub(crate) context: String,
+    pub(crate) text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) restart: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Delivery {
+    pub(crate) id: Uuid,
+    pub(crate) context: String,
+    pub(crate) text: String,
+    pub(crate) phase: Phase,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "status", content = "answer", rename_all = "snake_case")]
+pub(crate) enum Phase {
+    Queued,
+    Running,
+    Reply(String),
 }
 
 impl State {
@@ -32,6 +62,8 @@ impl State {
             pi_session: Uuid::new_v4(),
             cursor: String::new(),
             working_directory: None,
+            inbox: VecDeque::new(),
+            outbox: VecDeque::new(),
         }
     }
 }
@@ -91,8 +123,19 @@ fn load_from(dir: &Path) -> Result<State> {
     Ok(state)
 }
 
+#[derive(Debug)]
+pub(crate) struct SaveError(anyhow::Error);
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Could not persist bot state: {:#}", self.0)
+    }
+}
+
+impl std::error::Error for SaveError {}
+
 pub(crate) fn save(state: &State) -> Result<()> {
-    save_to(Path::new(STATE_DIR), state)
+    save_to(Path::new(STATE_DIR), state).map_err(|error| SaveError(error).into())
 }
 
 fn save_to(dir: &Path, state: &State) -> Result<()> {
@@ -102,6 +145,7 @@ fn save_to(dir: &Path, state: &State) -> Result<()> {
     file.as_file().sync_all()?;
     file.persist(dir.join(STATE_FILE))
         .context("Could not save iLink state")?;
+    File::open(dir)?.sync_all()?;
     Ok(())
 }
 

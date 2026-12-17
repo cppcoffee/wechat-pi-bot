@@ -14,10 +14,15 @@ pub(crate) const HELP: &str = "Commands:
 /ls - list files
 /cd <dir> - change working directory (new conversation, unique name prefix ok)
 /clear - delete stored history
-/new, /n - new conversation
+/new, /n - select a new conversation and close the current Pi process
 /restart, /r - restart the bot
-/esc, /e - abort current reply
-/quit, /q, /exit - end conversation
+/esc, /e - abort the current task and return queued input
+/later <text> - queue a follow-up after the current task
+/session - show Pi session status
+/model [provider/model] - list or select a model
+/thinking [level] - show or set the thinking level
+/commands - list Pi skills, templates and extension commands
+/quit, /q, /exit - end the conversation and close Pi; keep the bot running
 /skill - list skills
 /skill <name> [args] - use a skill";
 
@@ -32,6 +37,11 @@ pub(crate) enum Command<'a> {
     Esc,
     Quit,
     Skill(&'a str),
+    Later(&'a str),
+    Session,
+    Model(&'a str),
+    Thinking(&'a str),
+    Commands,
 }
 
 impl<'a> Command<'a> {
@@ -44,6 +54,8 @@ impl<'a> Command<'a> {
             "/new" | "/n" => Some(Self::New),
             "/restart" | "/r" => Some(Self::Restart),
             "/esc" | "/e" => Some(Self::Esc),
+            "/session" => Some(Self::Session),
+            "/commands" => Some(Self::Commands),
             "/quit" | "/q" | "/exit" => Some(Self::Quit),
             _ => {
                 let argument = |prefix| {
@@ -51,11 +63,12 @@ impl<'a> Command<'a> {
                         .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
                         .map(str::trim)
                 };
-                if let Some(name) = argument("/cd") {
-                    Some(Self::Change(name))
-                } else {
-                    argument("/skill").map(Self::Skill)
-                }
+                argument("/cd")
+                    .map(Self::Change)
+                    .or_else(|| argument("/skill").map(Self::Skill))
+                    .or_else(|| argument("/later").map(Self::Later))
+                    .or_else(|| argument("/model").map(Self::Model))
+                    .or_else(|| argument("/thinking").map(Self::Thinking))
             }
         }
     }
@@ -91,16 +104,18 @@ pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> R
                 "Conversation cleared. {cleared}\nMessages in the WeChat app cannot be deleted by the bot.\nStarted a new Pi conversation."
             )
         }
-        Command::New => {
-            start_new(state)?;
-            "New conversation started.".to_owned()
-        }
+        Command::New
+        | Command::Skill(_)
+        | Command::Later(_)
+        | Command::Session
+        | Command::Model(_)
+        | Command::Thinking(_)
+        | Command::Commands => unreachable!("handled by Pi bridge"),
         Command::Restart => "Restarting the bot.".to_owned(),
         Command::Quit => {
             start_new(state)?;
             "Conversation ended. Your next message will start a new one.".to_owned()
         }
-        Command::Skill(_) => "Use /skill <name> to use a skill.".to_owned(),
     })
 }
 
@@ -134,6 +149,11 @@ mod tests {
             ("/cd", Command::Change("")),
             ("/skill", Command::Skill("")),
             ("/skill demo", Command::Skill("demo")),
+            ("/later next", Command::Later("next")),
+            ("/session", Command::Session),
+            ("/commands", Command::Commands),
+            ("/model provider/model", Command::Model("provider/model")),
+            ("/thinking high", Command::Thinking("high")),
         ] {
             assert_eq!(Command::parse(text), Some(expected), "{text}");
         }
