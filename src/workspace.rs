@@ -39,7 +39,11 @@ fn complete(base: &Path, path: &Path) -> Result<PathBuf> {
     if exact.exists() {
         return Ok(exact);
     }
-    let prefix = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let prefix = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let mut found = fs::read_dir(base)?
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_dir())
@@ -69,7 +73,7 @@ pub(crate) fn list(cwd: &Path) -> Result<String> {
                 "{}{suffix}",
                 entry.file_name().to_string_lossy().escape_debug()
             );
-            Ok((!kind.is_dir(), name))
+            Ok((!kind.is_dir(), name.to_lowercase(), name))
         })
         .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_unstable();
@@ -78,7 +82,7 @@ pub(crate) fn list(cwd: &Path) -> Result<String> {
     if entries.is_empty() {
         reply.push_str("(empty directory)");
     }
-    for (_, name) in entries {
+    for (_, _, name) in entries {
         reply.push('\n');
         reply.push_str(&name);
     }
@@ -96,7 +100,13 @@ mod tests {
         let subdir = root.join("Project Files");
         fs::create_dir(&subdir).unwrap();
         fs::write(root.join("README.md"), "sample").unwrap();
-        assert!(list(&root).unwrap().ends_with("Project Files/\nREADME.md"));
+        fs::write(root.join("A.md"), "sample").unwrap();
+        fs::write(root.join("b.md"), "sample").unwrap();
+        assert!(
+            list(&root)
+                .unwrap()
+                .ends_with("Project Files/\nA.md\nb.md\nREADME.md")
+        );
         assert_eq!(change(&root, "Project Files").unwrap(), subdir);
         assert_eq!(change(&root, "\"Project Files\"").unwrap(), subdir);
         assert_eq!(change(&root, "Pro").unwrap(), subdir);
