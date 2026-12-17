@@ -230,7 +230,7 @@ pi_session = "12345678-1234-4234-8234-123456789abc"
                 assert exited(second) and fresh["pid"] != second["pid"]
                 assert fresh["session"] != second["session"]
 
-                target = work / "subdir"
+                target = (work / "subdir").resolve()  # Pi reports physical cwds
                 target.mkdir()
                 inputs.extend(["/cd .", "/cd missing", "same-directory", "/cd subdir", "after-cd",
                                "/quit", "after-quit", "/exit", "after-exit"])
