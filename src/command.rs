@@ -19,6 +19,7 @@ pub(crate) const HELP: &str = "Commands:
 /esc, /e - abort the current task and return queued input
 /later <text> - queue a follow-up after the current task
 /session - show Pi session status
+/status - show the run state, queue and pending counts
 /model [provider/model] - list or select a model
 /thinking [level] - show or set the thinking level
 /commands - list Pi skills, templates and extension commands
@@ -39,6 +40,7 @@ pub(crate) enum Command<'a> {
     Skill(&'a str),
     Later(&'a str),
     Session,
+    Status,
     Model(&'a str),
     Thinking(&'a str),
     Commands,
@@ -55,6 +57,7 @@ impl<'a> Command<'a> {
             "/restart" | "/r" => Some(Self::Restart),
             "/esc" | "/e" => Some(Self::Esc),
             "/session" => Some(Self::Session),
+            "/status" => Some(Self::Status),
             "/commands" => Some(Self::Commands),
             "/quit" | "/q" | "/exit" => Some(Self::Quit),
             _ => {
@@ -108,6 +111,7 @@ pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> R
         | Command::Skill(_)
         | Command::Later(_)
         | Command::Session
+        | Command::Status
         | Command::Model(_)
         | Command::Thinking(_)
         | Command::Commands => unreachable!("handled by Pi bridge"),
@@ -151,6 +155,7 @@ mod tests {
             ("/skill demo", Command::Skill("demo")),
             ("/later next", Command::Later("next")),
             ("/session", Command::Session),
+            ("/status", Command::Status),
             ("/commands", Command::Commands),
             ("/model provider/model", Command::Model("provider/model")),
             ("/thinking high", Command::Thinking("high")),

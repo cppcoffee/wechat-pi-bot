@@ -1,4 +1,7 @@
-use std::{os::unix::process::CommandExt, path::PathBuf};
+use std::{
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
@@ -196,7 +199,7 @@ impl Bridge {
         if self.active.is_some()
             && !matches!(
                 Command::parse(&next.text),
-                None | Some(Command::Later(_) | Command::Skill(_))
+                None | Some(Command::Later(_) | Command::Skill(_) | Command::Status)
             )
         {
             return None;
@@ -290,6 +293,10 @@ impl Bridge {
                     );
                 }
             }
+            Some(Command::Status) => self
+                .status()
+                .await
+                .and_then(|answer| self.complete(id, &answer, false)),
             Some(
                 cmd @ (Command::Session
                 | Command::Model(_)
@@ -361,6 +368,19 @@ impl Bridge {
                     .context("Pi queued input without an active run")?
                     .members
                     .push(id);
+                // A failed status read must not cost the queued task; the next read reports it.
+                let pending = match self.call(json!({"type":"get_state"})).await {
+                    Ok(response) if response["success"] == true => {
+                        response["data"]["pendingMessageCount"].as_u64()
+                    }
+                    _ => None,
+                };
+                let answer = match pending {
+                    Some(pending) => format!("Queued ({pending} pending)."),
+                    None => "Queued.".to_owned(),
+                };
+                self.enqueue(Uuid::new_v4(), &context, &answer, false);
+                state::save(&self.state)?;
                 self.flush_events(&context).await?;
             }
             Some("handled") => {
@@ -438,6 +458,32 @@ impl Bridge {
         log::warn!("Pi RPC failed: {error:#}");
         self.rpc = None;
         self.finish_active(Some(PI_FALLBACK_REPLY))
+    }
+
+    async fn status(&mut self) -> Result<String> {
+        let unsent = self
+            .state
+            .inbox
+            .iter()
+            .filter(|entry| matches!(entry.phase, Phase::Queued))
+            .count();
+        let data = if self.rpc.is_some() {
+            let response = self.call(json!({"type":"get_state"})).await?;
+            ensure!(
+                response["success"] == true,
+                "Pi could not report its status"
+            );
+            Some(response["data"].clone())
+        } else {
+            None
+        };
+        Ok(status_text(
+            &self.cwd,
+            self.state.pi_session,
+            unsent,
+            self.state.outbox.len(),
+            data.as_ref(),
+        ))
     }
 
     async fn interrupt(&mut self, id: Uuid) -> Result<()> {
@@ -606,6 +652,39 @@ fn input_text(text: &str) -> &str {
     }
 }
 
+fn status_text(
+    cwd: &Path,
+    session: Uuid,
+    unsent: usize,
+    replies: usize,
+    data: Option<&Value>,
+) -> String {
+    let mut text = format!(
+        "Directory: {}\nSession: {session}\nPi: {}\nPending: {unsent} input, {replies} replies",
+        cwd.display(),
+        if data.is_some() {
+            "running"
+        } else {
+            "not running"
+        },
+    );
+    if let Some(data) = data {
+        text.push_str(&format!(
+            "\nRun: {}   Queue: {}\nModel: {}   Thinking: {}   Messages: {}",
+            if data["isStreaming"] == true {
+                "streaming"
+            } else {
+                "idle"
+            },
+            data["pendingMessageCount"].as_u64().unwrap_or(0),
+            model_name(&data["model"]),
+            data["thinkingLevel"].as_str().unwrap_or("unknown"),
+            data["messageCount"].as_u64().unwrap_or(0),
+        ));
+    }
+    text
+}
+
 fn model_name(model: &Value) -> String {
     match (model["provider"].as_str(), model["id"].as_str()) {
         (Some(provider), Some(id)) => format!("{provider}/{id}"),
@@ -700,6 +779,28 @@ fn commit_batch<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_reports_local_and_pi_counts() {
+        let cwd = PathBuf::from("/work");
+        let session = Uuid::nil();
+
+        let idle = status_text(&cwd, session, 1, 2, None);
+        assert!(idle.contains("Pi: not running"), "{idle}");
+        assert!(idle.contains("Pending: 1 input, 2 replies"), "{idle}");
+        assert!(!idle.contains("Queue:"), "{idle}");
+
+        let data = json!({"isStreaming": true, "pendingMessageCount": 3, "messageCount": 7,
+            "thinkingLevel": "high", "model": {"provider": "p", "id": "m"}});
+        let running = status_text(&cwd, session, 0, 0, Some(&data));
+        assert!(running.contains("Pi: running"), "{running}");
+        assert!(running.contains("Run: streaming   Queue: 3"), "{running}");
+        assert!(
+            running.contains("Model: p/m   Thinking: high   Messages: 7"),
+            "{running}"
+        );
+        assert!(running.contains("Pending: 0 input, 0 replies"), "{running}");
+    }
 
     #[test]
     fn reply_chunks_preserve_unicode_and_all_text() {
