@@ -199,7 +199,9 @@ impl Bridge {
         if self.active.is_some()
             && !matches!(
                 Command::parse(&next.text),
-                None | Some(Command::Later(_) | Command::Skill(_) | Command::Status)
+                None | Some(
+                    Command::Later(_) | Command::Skill(_) | Command::Status | Command::Drop(_)
+                )
             )
         {
             return None;
@@ -295,6 +297,10 @@ impl Bridge {
             }
             Some(Command::Status) => self
                 .status()
+                .await
+                .and_then(|answer| self.complete(id, &answer, false)),
+            Some(Command::Drop(prefix)) => self
+                .drop_queue(prefix)
                 .await
                 .and_then(|answer| self.complete(id, &answer, false)),
             Some(
@@ -486,6 +492,60 @@ impl Bridge {
         ))
     }
 
+    async fn drop_queue(&mut self, prefix: &str) -> Result<String> {
+        if self.active.is_none() || self.rpc.is_none() {
+            return Ok("Nothing is queued.".into());
+        }
+        let cleared = self.call(json!({"type":"clear_queue"})).await?;
+        ensure!(cleared["success"] == true, "Pi could not report its queue");
+        let items: Vec<(&str, &str)> = [("steering", "steer"), ("followUp", "followUp")]
+            .into_iter()
+            .flat_map(|(field, behavior)| {
+                cleared["data"][field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(move |text| (behavior, text))
+            })
+            .collect();
+        let matched: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, text))| !prefix.is_empty() && text.starts_with(prefix))
+            .map(|(index, _)| index)
+            .collect();
+        let dropped = match matched.as_slice() {
+            [index] => Some(*index),
+            _ => None,
+        };
+        let kept: Vec<(&str, &str)> = items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != dropped)
+            .map(|(_, item)| *item)
+            .collect();
+        // Re-send directly, not through prompt(), so restoring the queue sends no ack for each item.
+        // shortcut: a run that settles while these are re-sent drops that run's reply text, one RPC round trip wide.
+        for (behavior, text) in &kept {
+            let reply = self
+                .call(json!({"type":"prompt","message":text,"streamingBehavior":behavior}))
+                .await?;
+            ensure!(reply["success"] == true, "Pi rejected a queued message");
+        }
+        let queue = queue_list(&kept);
+        Ok(match (dropped, prefix.is_empty(), matched.len()) {
+            (Some(index), ..) => format!("Dropped: {}\n{queue}", short(items[index].1)),
+            (None, true, _) => queue,
+            (None, false, 0) => format!("No queued message starts with {prefix:?}.\n{queue}"),
+            (None, false, count) => {
+                format!(
+                    "{count} queued messages start with {prefix:?}. Use a longer prefix.\n{queue}"
+                )
+            }
+        })
+    }
+
     async fn interrupt(&mut self, id: Uuid) -> Result<()> {
         let cleared = self.call(json!({"type":"clear_queue"})).await?;
         ensure!(cleared["success"] == true, "Pi could not clear its queue");
@@ -652,6 +712,27 @@ fn input_text(text: &str) -> &str {
     }
 }
 
+fn short(text: &str) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(40).collect();
+    if chars.next().is_some() {
+        head + "…"
+    } else {
+        head
+    }
+}
+
+fn queue_list(items: &[(&str, &str)]) -> String {
+    if items.is_empty() {
+        return "Queue: empty".into();
+    }
+    let mut text = format!("Queue: {}", items.len());
+    for (index, (behavior, body)) in items.iter().enumerate() {
+        text.push_str(&format!("\n{}. [{behavior}] {}", index + 1, short(body)));
+    }
+    text
+}
+
 fn status_text(
     cwd: &Path,
     session: Uuid,
@@ -779,6 +860,21 @@ fn commit_batch<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_list_truncates_long_input_and_counts() {
+        assert_eq!(queue_list(&[]), "Queue: empty");
+        let long = "字".repeat(41);
+        let text = queue_list(&[("steer", "启动了吗"), ("followUp", long.as_str())]);
+        assert!(
+            text.starts_with("Queue: 2\n1. [steer] 启动了吗\n2. [followUp] 字"),
+            "{text}"
+        );
+        assert!(text.ends_with('…'), "{text}");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short(&"a".repeat(40)), "a".repeat(40));
+        assert_eq!(short(&"a".repeat(41)), format!("{}…", "a".repeat(40)));
+    }
 
     #[test]
     fn status_reports_local_and_pi_counts() {

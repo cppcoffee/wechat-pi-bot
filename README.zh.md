@@ -87,6 +87,7 @@ sudo systemctl status wechat-pi-bot
 - `/later <内容>` 在当前任务结束后追加任务
 - `/session` 查看 Pi 会话状态
 - `/status` 查看运行状态、队列和待发数量
+- `/drop [前缀]` 列出队列，或删掉匹配前缀的那条
 - `/model [provider/model]` 列出或切换模型
 - `/thinking [级别]` 查看或设置推理级别
 - `/commands` 列出 Pi 技能、提示模板和扩展命令

@@ -20,6 +20,7 @@ pub(crate) const HELP: &str = "Commands:
 /later <text> - queue a follow-up after the current task
 /session - show Pi session status
 /status - show the run state, queue and pending counts
+/drop [prefix] - list queued input or drop the one matching a prefix
 /model [provider/model] - list or select a model
 /thinking [level] - show or set the thinking level
 /commands - list Pi skills, templates and extension commands
@@ -41,6 +42,7 @@ pub(crate) enum Command<'a> {
     Later(&'a str),
     Session,
     Status,
+    Drop(&'a str),
     Model(&'a str),
     Thinking(&'a str),
     Commands,
@@ -68,6 +70,7 @@ impl<'a> Command<'a> {
                 };
                 argument("/cd")
                     .map(Self::Change)
+                    .or_else(|| argument("/drop").map(Self::Drop))
                     .or_else(|| argument("/skill").map(Self::Skill))
                     .or_else(|| argument("/later").map(Self::Later))
                     .or_else(|| argument("/model").map(Self::Model))
@@ -112,6 +115,7 @@ pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> R
         | Command::Later(_)
         | Command::Session
         | Command::Status
+        | Command::Drop(_)
         | Command::Model(_)
         | Command::Thinking(_)
         | Command::Commands => unreachable!("handled by Pi bridge"),
@@ -156,6 +160,8 @@ mod tests {
             ("/later next", Command::Later("next")),
             ("/session", Command::Session),
             ("/status", Command::Status),
+            ("/drop", Command::Drop("")),
+            ("/drop 启动", Command::Drop("启动")),
             ("/commands", Command::Commands),
             ("/model provider/model", Command::Model("provider/model")),
             ("/thinking high", Command::Thinking("high")),

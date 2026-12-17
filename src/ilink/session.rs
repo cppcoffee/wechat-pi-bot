@@ -31,6 +31,8 @@ struct BotConfig {
 }
 
 const POLL_MARGIN_MS: u64 = 15_000;
+// Refresh the typing ticket every 30 seconds; WeChat tickets are short-lived.
+const TICKET_REFRESH_TICKS: u32 = 6;
 
 pub(crate) struct Session {
     client: Client,
@@ -119,25 +121,32 @@ impl Session {
     }
 
     async fn refresh_typing(&self, context: &str, ticket: &mut Option<String>) {
-        *ticket = match self.fetch_typing_ticket(context).await {
-            Ok(ticket) => ticket,
-            Err(error) => {
-                log::warn!("Could not get a WeChat typing ticket: {error:#}");
-                None
+        let mut timer = interval(Duration::from_secs(5));
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut sent = 0u32;
+        loop {
+            timer.tick().await;
+            // Tickets expire, and a failed send must not silence typing for the rest of the run.
+            if ticket.is_none() || sent.is_multiple_of(TICKET_REFRESH_TICKS) {
+                *ticket = match self.fetch_typing_ticket(context).await {
+                    Ok(ticket) => ticket,
+                    Err(error) => {
+                        log::warn!("Could not get a WeChat typing ticket: {error:#}");
+                        None
+                    }
+                };
             }
-        };
-        if let Some(ticket) = ticket {
-            let mut timer = interval(Duration::from_secs(5));
-            timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            loop {
-                timer.tick().await;
-                if let Err(error) = self.send_typing(ticket, 1).await {
+            let Some(current) = ticket.clone() else {
+                continue;
+            };
+            match self.send_typing(&current, 1).await {
+                Ok(()) => sent += 1,
+                Err(error) => {
                     log::warn!("Could not show the WeChat typing indicator: {error:#}");
-                    break;
+                    *ticket = None;
                 }
             }
         }
-        std::future::pending().await
     }
 
     pub(crate) async fn send_reply(&self, id: Uuid, context: &str, answer: &str) -> Result<()> {

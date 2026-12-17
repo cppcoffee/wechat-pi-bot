@@ -87,6 +87,7 @@ Send these in the bound private chat:
 - `/later <text>` – run a follow-up after the current task finishes
 - `/session` – show Pi session status
 - `/status` – show the run state, queue, and pending counts
+- `/drop [prefix]` – list queued input or drop the one matching a prefix
 - `/model [provider/model]` – list or select a model
 - `/thinking [level]` – show or set the thinking level
 - `/commands` – list Pi skills, templates, and extension commands
