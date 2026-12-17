@@ -119,7 +119,8 @@ impl Message {
             .item_list
             .iter()
             .filter(|item| item.kind == Some(1))
-            .filter_map(|item| nonempty(item.text_item.as_ref()?.text.as_deref()))
+            .filter_map(|item| item.text_item.as_ref()?.text.as_deref())
+            .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
         (!text.is_empty()).then_some((context, text))
