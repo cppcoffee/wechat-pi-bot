@@ -31,6 +31,7 @@ pub(crate) fn start(config: &LogConfig) -> Result<LoggerHandle> {
                 .basename(LOG_NAME)
                 .suppress_timestamp(),
         )
+        .format(flexi_logger::detailed_format)
         .duplicate_to_stderr(duplicate)
         .append()
         .rotate(
