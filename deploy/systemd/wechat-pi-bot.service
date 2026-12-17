@@ -1,0 +1,19 @@
+[Unit]
+Description=WeChat Pi bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root
+Environment=HOME=/root
+Environment=PATH=/root/.pi/agent/bin:/root/.nvm/versions/node/v24.21.0/bin:/root/.cargo/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/root/wechat-pi-bot/target/release/wechat-pi-bot run
+Restart=always
+RestartSec=3
+# Startup errors go to the journal; the bot creates its private runtime log directory under /tmp.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
