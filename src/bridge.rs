@@ -1,7 +1,4 @@
-use std::{
-    os::unix::process::CommandExt,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
@@ -23,7 +20,6 @@ use crate::{
 const PI_FALLBACK_REPLY: &str =
     "Pi did not return a usable reply. Check whether your request made changes before retrying.";
 const INTERRUPTED_REPLY: &str = "The bot restarted before recording a reply. This request will not be run again automatically. Check whether it made changes before retrying.";
-const RESTART_REPLY: &str = "Restarting the bot.";
 const MAX_MESSAGE_BYTES: usize = 10_000;
 const PAUSE_POLL_AT: usize = 64;
 const REPLY_LIMIT: usize = 4000;
@@ -97,16 +93,12 @@ impl Bridge {
         }
         for id in ids {
             let entry = self.remove(id);
-            let (answer, restart) = match entry.phase {
-                Phase::Running => (INTERRUPTED_REPLY.to_owned(), false),
-                Phase::Reply(answer) => {
-                    let restart = answer == RESTART_REPLY
-                        && Command::parse(&entry.text) == Some(Command::Restart);
-                    (answer, restart)
-                }
+            let answer = match entry.phase {
+                Phase::Running => INTERRUPTED_REPLY.to_owned(),
+                Phase::Reply(answer) => answer,
                 Phase::Queued => unreachable!(),
             };
-            self.enqueue(entry.id, &entry.context, &answer, restart);
+            self.enqueue(entry.id, &entry.context, &answer);
         }
         state::save(&self.state)
     }
@@ -158,11 +150,6 @@ impl Bridge {
                     let entry = self.state.outbox.pop_front().unwrap();
                     state::save(&self.state)?;
                     log::info!("WeChat accepted reply {} (outbox={})", entry.id, self.state.outbox.len());
-                    if entry.restart {
-                        self.recycle_pi("bot restart").await?;
-                        let error = std::process::Command::new(std::env::current_exe()?).arg("run").exec();
-                        return Err(error).context("Could not restart the bot");
-                    }
                 }
                 event = async { self.rpc.as_mut().unwrap().next().await }, if self.rpc.is_some() => {
                     let result = match event { Ok(event) => self.event(event, false).await, Err(error) => Err(error) };
@@ -181,9 +168,6 @@ impl Bridge {
     }
 
     fn next_input(&self) -> Option<Uuid> {
-        if self.state.outbox.iter().any(|e| e.restart) {
-            return None;
-        }
         if self.state.outbox.len() >= PAUSE_POLL_AT {
             return None;
         }
@@ -198,8 +182,8 @@ impl Bridge {
         {
             return Some(esc.id);
         }
-        if let Some(local) = queued().find(|e| is_local_command(&e.text)) {
-            return Some(local.id);
+        if let Some(command) = queued().find(|e| is_direct_command(&e.text)) {
+            return Some(command.id);
         }
         let next = queued().next()?;
         if self.active.is_some()
@@ -225,24 +209,26 @@ impl Bridge {
         self.state.inbox.remove(index).unwrap()
     }
 
-    fn enqueue(&mut self, id: Uuid, context: &str, text: &str, restart: bool) {
+    fn enqueue(&mut self, id: Uuid, context: &str, text: &str) {
         for (index, part) in reply_parts(text).enumerate() {
             self.state.outbox.push_back(Outgoing {
                 id: if index == 0 { id } else { Uuid::new_v4() },
                 context: context.to_owned(),
                 text: part.to_owned(),
-                restart,
             });
         }
     }
 
-    fn complete(&mut self, id: Uuid, answer: &str, restart: bool) -> Result<()> {
+    fn complete(&mut self, id: Uuid, answer: &str) -> Result<()> {
         let entry = self.remove(id);
-        self.enqueue(id, &entry.context, answer, restart);
+        self.enqueue(id, &entry.context, answer);
         state::save(&self.state)
     }
 
     async fn recycle_pi(&mut self, reason: &str) -> Result<()> {
+        if self.active.is_some() {
+            self.finish_active(Some(pi::ABORTED_REPLY))?;
+        }
         if let Some(rpc) = self.rpc.take() {
             rpc.shutdown().await?;
             log::info!("Pi process closed ({reason})");
@@ -273,10 +259,9 @@ impl Bridge {
         let previous_session = self.state.pi_session;
         let result = match command {
             Some(Command::Esc) if self.active.is_some() => self.interrupt(id).await,
-            Some(Command::Restart) => return self.complete(id, RESTART_REPLY, true),
-            Some(Command::Later("")) => return self.complete(id, "Use /later <text>.", false),
+            Some(Command::Later("")) => return self.complete(id, "Use /later <text>."),
             Some(Command::Later(message)) if message.starts_with('/') => {
-                return self.complete(id, "/later accepts task text, not commands.", false);
+                return self.complete(id, "/later accepts task text, not commands.");
             }
             Some(Command::Later(message)) => self.prompt(id, context, message, "followUp").await,
             None => self.prompt(id, context, &text, "steer").await,
@@ -285,39 +270,19 @@ impl Bridge {
                     .await
             }
             Some(Command::New) => {
-                if self.rpc.is_some() {
-                    match self.control(Command::New, &context).await {
-                        Ok(answer) => {
-                            let changed = self.state.pi_session != previous_session;
-                            if changed {
-                                self.use_configured_directory();
-                            }
-                            self.complete(id, &answer, false)?;
-                            if changed {
-                                self.recycle_pi("/new").await?;
-                            }
-                            return Ok(());
-                        }
-                        Err(error) => Err(error),
-                    }
-                } else {
-                    self.state.pi_session = Uuid::new_v4();
-                    self.use_configured_directory();
-                    return self.complete(
-                        id,
-                        "New Pi session selected. Send a message to start it.",
-                        false,
-                    );
-                }
+                self.state.pi_session = Uuid::new_v4();
+                self.use_configured_directory();
+                self.recycle_pi("/new").await?;
+                return self.complete(id, "New Pi session started.");
             }
             Some(Command::Status) => self
                 .status()
                 .await
-                .and_then(|answer| self.complete(id, &answer, false)),
+                .and_then(|answer| self.complete(id, &answer)),
             Some(Command::Drop(prefix)) => self
                 .drop_queue(prefix)
                 .await
-                .and_then(|answer| self.complete(id, &answer, false)),
+                .and_then(|answer| self.complete(id, &answer)),
             Some(
                 cmd @ (Command::Session
                 | Command::Model(_)
@@ -327,17 +292,13 @@ impl Bridge {
             ) => self
                 .control(cmd, &context)
                 .await
-                .and_then(|answer| self.complete(id, &answer, false)),
+                .and_then(|answer| self.complete(id, &answer)),
             Some(cmd) => {
                 let reason = match cmd {
                     Command::Change(_) => "/cd",
-                    Command::Clear => "/clear",
                     _ => "/quit",
                 };
-                let reset_directory = matches!(cmd, Command::Clear | Command::Quit);
-                if cmd == Command::Clear {
-                    self.recycle_pi(reason).await?;
-                }
+                let reset_directory = matches!(cmd, Command::Quit);
                 let reply = command::reply(cmd, &mut self.state, &mut self.cwd)?;
                 if reset_directory {
                     self.use_configured_directory();
@@ -345,13 +306,13 @@ impl Bridge {
                 if self.state.pi_session != previous_session {
                     self.recycle_pi(reason).await?;
                 }
-                return self.complete(id, &reply, false);
+                return self.complete(id, &reply);
             }
         };
         if let Err(error) = result {
             self.pi_failed(error)?;
             if self.state.inbox.iter().any(|e| e.id == id) {
-                self.complete(id, PI_FALLBACK_REPLY, false)?;
+                self.complete(id, PI_FALLBACK_REPLY)?;
             }
         }
         Ok(())
@@ -370,7 +331,7 @@ impl Bridge {
         let disposition = reply["data"]["disposition"].as_str();
         if reply["success"] != true {
             self.flush_events(&context).await?;
-            return self.complete(id, "Pi rejected the input. Check the model configuration or try again when Pi is idle.", false);
+            return self.complete(id, "Pi rejected the input. Check the model configuration or try again when Pi is idle.");
         }
         match disposition {
             Some("started") => {
@@ -404,13 +365,13 @@ impl Bridge {
                     Some(pending) => format!("Queued ({pending} pending)."),
                     None => "Queued.".to_owned(),
                 };
-                self.enqueue(Uuid::new_v4(), &context, &answer, false);
+                self.enqueue(Uuid::new_v4(), &context, &answer);
                 state::save(&self.state)?;
                 self.flush_events(&context).await?;
             }
             Some("handled") => {
                 self.flush_events(&context).await?;
-                self.complete(id, "Pi handled the input.", false)?;
+                self.complete(id, "Pi handled the input.")?;
             }
             _ => anyhow::bail!("Pi returned an unknown prompt disposition"),
         }
@@ -420,7 +381,7 @@ impl Bridge {
     async fn flush_events(&mut self, context: &str) -> Result<()> {
         while let Some(event) = self.rpc.as_mut().and_then(Rpc::buffered) {
             if event["type"] == "extension_ui_request" && self.active.is_none() {
-                self.enqueue(Uuid::new_v4(), context, pi::DIALOG_NOTICE, false);
+                self.enqueue(Uuid::new_v4(), context, pi::DIALOG_NOTICE);
                 state::save(&self.state)?;
             } else {
                 self.event(event, true).await?;
@@ -436,7 +397,7 @@ impl Bridge {
                 self.rpc.as_mut().unwrap().dismiss_dialog(&event).await?;
             }
             if let Some(context) = self.active.as_ref().map(|a| a.context.clone()) {
-                self.enqueue(Uuid::new_v4(), &context, pi::DIALOG_NOTICE, false);
+                self.enqueue(Uuid::new_v4(), &context, pi::DIALOG_NOTICE);
                 state::save(&self.state)?;
             }
         } else if kind == Some("extension_error") {
@@ -455,7 +416,7 @@ impl Bridge {
             active.finished_text = text.is_some() && event["message"]["stopReason"] == "stop";
             if let Some(text) = text {
                 let context = active.context.clone();
-                self.enqueue(Uuid::new_v4(), &context, &text, false);
+                self.enqueue(Uuid::new_v4(), &context, &text);
                 state::save(&self.state)?;
             }
         }
@@ -466,7 +427,7 @@ impl Bridge {
         if let Some(active) = self.active.take() {
             self.typing.send_replace(None);
             if let Some(text) = notice.or((!active.finished_text).then_some(PI_FALLBACK_REPLY)) {
-                self.enqueue(Uuid::new_v4(), &active.context, text, false);
+                self.enqueue(Uuid::new_v4(), &active.context, text);
             }
             self.state
                 .inbox
@@ -630,12 +591,12 @@ impl Bridge {
                 "\nAlso removed {expanded} expanded or extension-generated input(s)."
             ));
         }
-        self.complete(id, &answer, false)
+        self.complete(id, &answer)
     }
 
     async fn control(&mut self, cmd: Command<'_>, context: &str) -> Result<String> {
         let (request, field) = match cmd {
-            Command::New => (json!({"type":"new_session"}), "new_session"),
+            Command::New => unreachable!("handled by the bridge"),
             Command::Session => (json!({"type":"get_state"}), "session"),
             Command::Model("") => (json!({"type":"get_available_models"}), "models"),
             Command::Model(name) => {
@@ -674,21 +635,6 @@ impl Bridge {
         }
         let data = &response["data"];
         Ok(match field {
-            "new_session" if data["cancelled"] == true => "Pi cancelled the session change.".into(),
-            "new_session" => {
-                let response = self.call(json!({"type":"get_state"})).await?;
-                self.flush_events(context).await?;
-                ensure!(
-                    response["success"] == true,
-                    "Pi could not report the new session"
-                );
-                let id = response["data"]["sessionId"]
-                    .as_str()
-                    .context("Pi did not return a session ID")?;
-                self.state.pi_session =
-                    Uuid::parse_str(id).context("Pi returned an invalid session ID")?;
-                "New Pi session started.".into()
-            }
             "session" => format!(
                 "Session: {}\nModel: {}\nThinking: {}\nMessages: {}\nDirectory: {}",
                 data["sessionId"].as_str().unwrap_or("unknown"),
@@ -722,8 +668,8 @@ impl Bridge {
     }
 }
 
-fn is_local_command(text: &str) -> bool {
-    matches!(Command::parse(text), Some(Command::Help | Command::List(_)))
+fn is_direct_command(text: &str) -> bool {
+    Command::parse(text).is_some()
 }
 
 fn input_text(text: &str) -> &str {
@@ -893,7 +839,6 @@ fn commit_batch<'a>(
                 id,
                 context,
                 text: "Message too long (limit 10000 bytes).".to_owned(),
-                restart: false,
             });
         } else {
             state.inbox.push_back(Delivery {
@@ -964,22 +909,38 @@ mod tests {
     }
 
     #[test]
-    fn local_commands_respond_immediately_ahead_of_queued_input() {
+    fn commands_respond_immediately_ahead_of_queued_input() {
         let (bridge, ids) = bridge_with_queue(&["/new", "/ls src", "later"], true);
-        assert_eq!(bridge.next_input(), Some(ids[1]));
-        let (bridge, ids) = bridge_with_queue(&["/help"], true);
+        assert_eq!(bridge.next_input(), Some(ids[0]));
+        let (bridge, ids) = bridge_with_queue(&["/cd ..", "later"], true);
+        assert_eq!(bridge.next_input(), Some(ids[0]));
+        let (bridge, ids) = bridge_with_queue(&["/new"], true);
         assert_eq!(bridge.next_input(), Some(ids[0]));
         let (bridge, ids) = bridge_with_queue(&["later", "/help"], false);
         assert_eq!(bridge.next_input(), Some(ids[1]));
-        let (bridge, _) = bridge_with_queue(&["/new"], true);
-        assert_eq!(bridge.next_input(), None);
         let (bridge, ids) = bridge_with_queue(&["/help", "/esc"], true);
         assert_eq!(bridge.next_input(), Some(ids[1]));
-        for command in ["/ls", "/ls ..", "/help", "/h"] {
-            assert!(is_local_command(command), "{command}");
+        for command in [
+            "/ls",
+            "/ls ..",
+            "/help",
+            "/h",
+            "/cd ..",
+            "/new",
+            "/quit",
+            "/status",
+            "/drop 1",
+            "/session",
+            "/commands",
+            "/model",
+            "/thinking high",
+            "/skill",
+            "/later next",
+        ] {
+            assert!(is_direct_command(command), "{command}");
         }
-        for command in ["/cd ..", "/status", "/drop 1", "/new", "/huh", "hello"] {
-            assert!(!is_local_command(command), "{command}");
+        for command in ["/clear", "/restart", "/r", "/huh", "hello"] {
+            assert!(!is_direct_command(command), "{command}");
         }
     }
 

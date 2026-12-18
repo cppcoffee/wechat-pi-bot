@@ -170,7 +170,8 @@ pi_session = "12345678-1234-4234-8234-123456789abc"
                 inputs.extend(["/help", "hold"])
                 until(lambda: attempts and any(r.get("message") == "hold" for r in rpc()))
                 inputs.extend(["steering", "/later trailing"])
-                until(lambda: any(r.get("message") == "trailing" for r in rpc()))
+                until(lambda: any(r.get("message") == "steering" for r in rpc())
+                      and any(r.get("message") == "trailing" for r in rpc()))
                 assert not accepted  # HTTP 503 has not blocked Pi or polling.
                 messages = {r["message"]: r["streamingBehavior"] for r in rpc() if r["type"] == "prompt"}
                 assert messages == {"hold": "steer", "steering": "steer", "trailing": "followUp"}
@@ -219,25 +220,53 @@ pi_session = "12345678-1234-4234-8234-123456789abc"
                 assert first["pid"] != second["pid"] and first["session"] == second["session"]
                 assert rpc()[-1]["pid"] == second["pid"]
 
-                # A queued lifecycle command must not interrupt the active Pi run.
+                # A lifecycle command is handled immediately and stops the active Pi run.
                 inputs.append("/new")
-                until(lambda: any(e["text"] == "/new" for e in snapshot().get("inbox", [])))
-                time.sleep(1.3)
-                assert not exited(second)
-                inputs.extend(["/esc", "after-new"])
+                until(lambda: exited(second))
+                inputs.append("after-new")
                 until(lambda: asked("after-new"))
                 fresh = asked("after-new")
-                assert exited(second) and fresh["pid"] != second["pid"]
+                assert fresh["pid"] != second["pid"]
                 assert fresh["session"] != second["session"]
 
                 target = (work / "subdir").resolve()  # Pi reports physical cwds
                 target.mkdir()
                 configured = work.resolve()
-                inputs.extend(["/cd .", "/cd missing", "same-directory", "/cd subdir", "after-cd",
-                               "/new", "after-new-reset", "/quit", "after-quit", "/exit", "after-exit"])
-                until(lambda: asked("after-exit"))
+
+                def replied(text):
+                    return any(text in row["text"] for row in snapshot().get("outbox", []))
+
+                inputs.extend(["/cd .", "/cd missing"])
+                until(lambda: replied("Already in") and replied("Could not change directory"))
+                inputs.append("same-directory")
+                until(lambda: asked("same-directory"))
                 assert asked("same-directory")["pid"] == fresh["pid"]
-                chain = [fresh] + [asked(text) for text in ["after-cd", "after-new-reset", "after-quit", "after-exit"]]
+
+                inputs.append("/cd subdir")
+                until(lambda: exited(fresh))
+                inputs.append("after-cd")
+                until(lambda: asked("after-cd"))
+                cd_record = asked("after-cd")
+
+                inputs.append("/new")
+                until(lambda: exited(cd_record))
+                inputs.append("after-new-reset")
+                until(lambda: asked("after-new-reset"))
+                new_record = asked("after-new-reset")
+
+                inputs.append("/quit")
+                until(lambda: exited(new_record))
+                inputs.append("after-quit")
+                until(lambda: asked("after-quit"))
+                quit_record = asked("after-quit")
+
+                inputs.append("/exit")
+                until(lambda: exited(quit_record))
+                inputs.append("after-exit")
+                until(lambda: asked("after-exit"))
+                exit_record = asked("after-exit")
+
+                chain = [fresh, cd_record, new_record, quit_record, exit_record]
                 assert len({r["pid"] for r in chain}) == 5
                 assert all(a["session"] != b["session"] for a, b in zip(chain, chain[1:]))
                 assert all(exited(r) for r in chain[:-1])

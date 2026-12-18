@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, fs, path::Path, process::Stdio};
+use std::{collections::VecDeque, path::Path, process::Stdio};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -179,28 +179,6 @@ fn session_dir() -> Result<std::path::PathBuf> {
         .join(AGENT_SESSION_DIR))
 }
 
-pub(crate) fn clear_conversation(session: Uuid) -> Result<usize> {
-    clear_conversation_in(&session_dir()?, session)
-}
-
-fn clear_conversation_in(dir: &Path, session: Uuid) -> Result<usize> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error).context("Could not read the Pi session directory"),
-    };
-    let suffix = format!("_{session}.jsonl");
-    let mut removed = 0;
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().ends_with(&suffix) && entry.file_type()?.is_file() {
-            fs::remove_file(entry.path())?;
-            removed += 1;
-        }
-    }
-    Ok(removed)
-}
-
 pub(crate) fn assistant_text(event: &Value) -> Option<String> {
     let msg = &event["message"];
     if event["type"] != "message_end"
@@ -250,18 +228,6 @@ mod tests {
         );
         event["message"]["content"][1]["text"] = json!("</|DSML|function_calls>");
         assert!(assistant_text(&event).is_none());
-    }
-
-    #[test]
-    fn clearing_a_conversation_removes_only_its_own_session_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = Uuid::new_v4();
-        for id in [session, Uuid::new_v4()] {
-            fs::write(dir.path().join(format!("example_{id}.jsonl")), "{}").unwrap();
-        }
-        assert_eq!(clear_conversation_in(dir.path(), session).unwrap(), 1);
-        assert_eq!(clear_conversation_in(dir.path(), session).unwrap(), 0);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

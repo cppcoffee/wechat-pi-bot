@@ -80,9 +80,7 @@ Send these in the bound private chat:
 - `/help`, `/h` – show commands
 - `/ls [dir]` – list files, or another directory relative to the current one
 - `/cd <dir>` – switch directories, close the old Pi process, and start a new conversation on the next request
-- `/clear` – delete stored history
 - `/new`, `/n` – select a new conversation and close the current Pi process
-- `/restart`, `/r` – restart the bot
 - `/esc`, `/e` – stop the current task and return queued input
 - `/later <text>` – run a follow-up after the current task finishes
 - `/session` – show Pi session status
@@ -94,8 +92,6 @@ Send these in the bound private chat:
 - `/skill` – list skills
 - `/skill <name> [args]` – use a skill
 - `/quit`, `/q`, `/exit` – close Pi and end the current conversation; keep the WeChat bot running
-
-`/clear` only removes local Pi session files. It cannot delete messages inside the WeChat app, because the iLink API offers no such call.
 
 The selected working directory is saved in `.wechat-pi-bot/state.toml` and survives restarts.
 

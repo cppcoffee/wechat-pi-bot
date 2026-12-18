@@ -35,8 +35,6 @@ pub(crate) struct Outgoing {
     pub(crate) id: Uuid,
     pub(crate) context: String,
     pub(crate) text: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) restart: bool,
 }
 
 #[derive(Deserialize, Serialize)]

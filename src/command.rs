@@ -4,7 +4,6 @@ use anyhow::Result;
 use uuid::Uuid;
 
 use crate::{
-    pi,
     state::{self, State},
     workspace,
 };
@@ -13,9 +12,7 @@ pub(crate) const HELP: &str = "Commands:
 /help, /h - show commands
 /ls [dir] - list files, or a directory from the current one
 /cd <dir> - change working directory (new conversation, unique name prefix ok)
-/clear - delete stored history
 /new, /n - select a new conversation and close the current Pi process
-/restart, /r - restart the bot
 /esc, /e - abort the current task and return queued input
 /later <text> - queue a follow-up after the current task
 /session - show Pi session status
@@ -33,9 +30,7 @@ pub(crate) enum Command<'a> {
     Help,
     List(&'a str),
     Change(&'a str),
-    Clear,
     New,
-    Restart,
     Esc,
     Quit,
     Skill(&'a str),
@@ -53,9 +48,7 @@ impl<'a> Command<'a> {
         let text = text.trim();
         match text {
             "/h" | "/help" => Some(Self::Help),
-            "/clear" => Some(Self::Clear),
             "/new" | "/n" => Some(Self::New),
-            "/restart" | "/r" => Some(Self::Restart),
             "/esc" | "/e" => Some(Self::Esc),
             "/session" => Some(Self::Session),
             "/status" => Some(Self::Status),
@@ -80,7 +73,7 @@ impl<'a> Command<'a> {
     }
 }
 
-/// Handles commands that only need local state; `/restart` is handled by the bridge.
+/// Handles commands that only need local state.
 pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> Result<String> {
     Ok(match command {
         Command::Help => HELP.to_owned(),
@@ -104,15 +97,6 @@ pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> R
             }
             Err(error) => format!("Could not change directory: {error:#}"),
         },
-        Command::Clear => {
-            let cleared = pi::clear_conversation(state.pi_session)
-                .map(|removed| format!("Removed {removed} stored Pi session file(s)."))
-                .unwrap_or_else(|error| format!("Could not remove stored Pi history: {error:#}"));
-            start_new(state)?;
-            format!(
-                "Conversation cleared. {cleared}\nMessages in the WeChat app cannot be deleted by the bot.\nStarted a new Pi conversation."
-            )
-        }
         Command::New
         | Command::Skill(_)
         | Command::Later(_)
@@ -122,7 +106,6 @@ pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> R
         | Command::Model(_)
         | Command::Thinking(_)
         | Command::Commands => unreachable!("handled by Pi bridge"),
-        Command::Restart => "Restarting the bot.".to_owned(),
         Command::Quit => {
             start_new(state)?;
             "Conversation ended. Your next message will start a new one.".to_owned()
@@ -147,11 +130,8 @@ mod tests {
             ("/ls", Command::List("")),
             ("/ls src", Command::List("src")),
             ("/ls \"../wechat-\"", Command::List("\"../wechat-\"")),
-            ("/clear", Command::Clear),
             ("/new", Command::New),
             ("/n", Command::New),
-            ("/restart", Command::Restart),
-            ("/r", Command::Restart),
             ("/esc", Command::Esc),
             ("/e", Command::Esc),
             ("/quit", Command::Quit),
@@ -183,7 +163,10 @@ mod tests {
             "/exit now",
             "/lsextra",
             "/cdata",
+            "/clear",
             "/clear everything",
+            "/restart",
+            "/r",
             "explain /cd",
         ] {
             assert_eq!(Command::parse(text), None, "{text}");

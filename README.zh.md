@@ -80,9 +80,7 @@ sudo systemctl status wechat-pi-bot
 - `/h`、`/help`：显示命令
 - `/ls [目录]`：列出文件，或按当前目录解析的相对目录
 - `/cd <目录>`：切换到不同目录时回收 Pi，下次在新目录开启新对话
-- `/clear`：删除本机对话记录
 - `/new`：切换到新会话并回收当前 Pi
-- `/restart`：重启
 - `/esc` 中断当前任务，并退回尚未执行的输入
 - `/later <内容>` 在当前任务结束后追加任务
 - `/session` 查看 Pi 会话状态
@@ -94,8 +92,6 @@ sudo systemctl status wechat-pi-bot
 - `/skill`：列出技能
 - `/skill <名称> [参数]`：启用技能
 - `/quit`、`/q`、`/exit`：结束当前对话并回收 Pi，微信 bot 继续运行
-
-`/clear` 只删除本机 Pi 会话文件，**无法删除微信客户端里的历史消息**，iLink 接口没有提供这类能力。
 
 选中的工作目录保存在 `.wechat-pi-bot/state.toml`，重启后继续使用。
 
