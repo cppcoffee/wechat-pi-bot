@@ -44,7 +44,8 @@ fn complete(base: &Path, path: &Path) -> Result<PathBuf> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let mut found = fs::read_dir(base)?
+    let parent = exact.parent().unwrap_or(base);
+    let mut found = fs::read_dir(parent)?
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_dir())
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
@@ -117,6 +118,23 @@ mod tests {
         assert_eq!(change(&root, "src").unwrap(), root.join("src"));
         assert_eq!(change(&root, "src-o").unwrap(), root.join("src-old"));
         assert_eq!(change(&subdir, "..").unwrap(), root);
+        let outer = tempfile::tempdir().unwrap();
+        let outer = outer.path().canonicalize().unwrap();
+        let nested = outer.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::create_dir(outer.join("wechat-one")).unwrap();
+        fs::create_dir(outer.join("wechat-two")).unwrap();
+        assert!(change(&nested, "../wechat-").is_err());
+        assert_eq!(
+            change(&nested, "../wechat-o").unwrap(),
+            outer.join("wechat-one")
+        );
+        fs::create_dir(outer.join("wechat")).unwrap();
+        assert_eq!(change(&nested, "../wechat").unwrap(), outer.join("wechat"));
+        assert_eq!(
+            change(&outer, "wechat-o/").unwrap(),
+            outer.join("wechat-one")
+        );
         assert!(list(&subdir).unwrap().contains("(empty directory)"));
         for name in ["", "README.md", "missing"] {
             assert!(change(&root, name).is_err());

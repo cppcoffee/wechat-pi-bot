@@ -37,6 +37,7 @@ struct Active {
 struct Bridge {
     state: State,
     cwd: PathBuf,
+    configured_cwd: PathBuf,
     rpc: Option<Rpc>,
     active: Option<Active>,
     idle_timeout: Duration,
@@ -44,15 +45,17 @@ struct Bridge {
 }
 
 pub(crate) async fn run(client: &Client, state: State, config: &PiConfig) -> Result<()> {
-    let cwd = match &state.working_directory {
-        Some(path) => path.clone(),
-        None => config.working_directory()?,
-    };
+    let configured_cwd = config.working_directory()?;
+    let cwd = state
+        .working_directory
+        .clone()
+        .unwrap_or_else(|| configured_cwd.clone());
     let session = Session::new(client, state.credentials.clone())?;
     let (typing, mut contexts) = watch::channel(None::<String>);
     let mut bridge = Bridge {
         state,
         cwd,
+        configured_cwd,
         rpc: None,
         active: None,
         idle_timeout: config.idle_timeout(),
@@ -244,6 +247,11 @@ impl Bridge {
         Ok(())
     }
 
+    fn use_configured_directory(&mut self) {
+        self.cwd = self.configured_cwd.clone();
+        self.state.working_directory = None;
+    }
+
     async fn call(&mut self, command: Value) -> Result<Value> {
         if self.rpc.is_none() {
             self.rpc = Some(Rpc::start(&self.cwd, self.state.pi_session)?);
@@ -278,6 +286,9 @@ impl Bridge {
                     match self.control(Command::New, &context).await {
                         Ok(answer) => {
                             let changed = self.state.pi_session != previous_session;
+                            if changed {
+                                self.use_configured_directory();
+                            }
                             self.complete(id, &answer, false)?;
                             if changed {
                                 self.recycle_pi("/new").await?;
@@ -288,6 +299,7 @@ impl Bridge {
                     }
                 } else {
                     self.state.pi_session = Uuid::new_v4();
+                    self.use_configured_directory();
                     return self.complete(
                         id,
                         "New Pi session selected. Send a message to start it.",
@@ -319,10 +331,14 @@ impl Bridge {
                     Command::Clear => "/clear",
                     _ => "/quit",
                 };
+                let reset_directory = matches!(cmd, Command::Clear | Command::Quit);
                 if cmd == Command::Clear {
                     self.recycle_pi(reason).await?;
                 }
                 let reply = command::reply(cmd, &mut self.state, &mut self.cwd)?;
+                if reset_directory {
+                    self.use_configured_directory();
+                }
                 if self.state.pi_session != previous_session {
                     self.recycle_pi(reason).await?;
                 }

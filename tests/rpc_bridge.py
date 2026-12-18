@@ -232,15 +232,17 @@ pi_session = "12345678-1234-4234-8234-123456789abc"
 
                 target = (work / "subdir").resolve()  # Pi reports physical cwds
                 target.mkdir()
+                configured = work.resolve()
                 inputs.extend(["/cd .", "/cd missing", "same-directory", "/cd subdir", "after-cd",
-                               "/quit", "after-quit", "/exit", "after-exit"])
+                               "/new", "after-new-reset", "/quit", "after-quit", "/exit", "after-exit"])
                 until(lambda: asked("after-exit"))
                 assert asked("same-directory")["pid"] == fresh["pid"]
-                chain = [fresh] + [asked(text) for text in ["after-cd", "after-quit", "after-exit"]]
-                assert len({r["pid"] for r in chain}) == 4
-                assert len({r["session"] for r in chain}) == 4
+                chain = [fresh] + [asked(text) for text in ["after-cd", "after-new-reset", "after-quit", "after-exit"]]
+                assert len({r["pid"] for r in chain}) == 5
+                assert all(a["session"] != b["session"] for a, b in zip(chain, chain[1:]))
                 assert all(exited(r) for r in chain[:-1])
-                assert all(r["cwd"] == str(target) for r in chain[1:])
+                assert [r["cwd"] for r in chain] == [str(configured), str(target), str(configured), str(configured), str(configured)]
+                assert "working_directory" not in snapshot()
                 assert proc.poll() is None
                 print("PASS: idle reclaim with pending WeChat sends, busy survival, /new, /cd, /quit, /exit")
             finally:
