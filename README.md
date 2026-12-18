@@ -78,7 +78,7 @@ The bundled config writes logs to `logs/`. Pi keeps using the model configured o
 Send these in the bound private chat:
 
 - `/help`, `/h` – show commands
-- `/ls` – list files
+- `/ls [dir]` – list files, or another directory relative to the current one
 - `/cd <dir>` – switch directories, close the old Pi process, and start a new conversation on the next request
 - `/clear` – delete stored history
 - `/new`, `/n` – select a new conversation and close the current Pi process
@@ -87,7 +87,7 @@ Send these in the bound private chat:
 - `/later <text>` – run a follow-up after the current task finishes
 - `/session` – show Pi session status
 - `/status` – show the run state, queue, and pending counts
-- `/drop [prefix]` – list queued input or drop the one matching a prefix
+- `/drop [number|prefix]` – list queued input or drop one by its number or matching prefix
 - `/model [provider/model]` – list or select a model
 - `/thinking [level]` – show or set the thinking level
 - `/commands` – list Pi skills, templates, and extension commands

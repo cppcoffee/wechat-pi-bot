@@ -184,6 +184,9 @@ impl Bridge {
         if self.state.outbox.iter().any(|e| e.restart) {
             return None;
         }
+        if self.state.outbox.len() >= PAUSE_POLL_AT {
+            return None;
+        }
         let queued = || {
             self.state
                 .inbox
@@ -195,10 +198,10 @@ impl Bridge {
         {
             return Some(esc.id);
         }
-        let next = queued().next()?;
-        if self.state.outbox.len() >= PAUSE_POLL_AT {
-            return None;
+        if let Some(local) = queued().find(|e| is_local_command(&e.text)) {
+            return Some(local.id);
         }
+        let next = queued().next()?;
         if self.active.is_some()
             && !matches!(
                 Command::parse(&next.text),
@@ -525,14 +528,10 @@ impl Bridge {
                     .map(move |text| (behavior, text))
             })
             .collect();
-        let matched: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, text))| !prefix.is_empty() && text.starts_with(prefix))
-            .map(|(index, _)| index)
-            .collect();
-        let dropped = match matched.as_slice() {
-            [index] => Some(*index),
+        let query = prefix.trim();
+        let choice = query_drop(&items, query);
+        let dropped = match choice {
+            DropChoice::Dropped(index) => Some(index),
             _ => None,
         };
         let kept: Vec<(&str, &str)> = items
@@ -550,13 +549,16 @@ impl Bridge {
             ensure!(reply["success"] == true, "Pi rejected a queued message");
         }
         let queue = queue_list(&kept);
-        Ok(match (dropped, prefix.is_empty(), matched.len()) {
-            (Some(index), ..) => format!("Dropped: {}\n{queue}", short(items[index].1)),
-            (None, true, _) => queue,
-            (None, false, 0) => format!("No queued message starts with {prefix:?}.\n{queue}"),
-            (None, false, count) => {
+        Ok(match choice {
+            DropChoice::Dropped(index) => format!("Dropped: {}\n{queue}", short(items[index].1)),
+            DropChoice::Listed => queue,
+            DropChoice::OutOfRange(number) => {
+                format!("No queued message number {number}.\n{queue}")
+            }
+            DropChoice::NoPrefix => format!("No queued message starts with {query:?}.\n{queue}"),
+            DropChoice::Ambiguous(count) => {
                 format!(
-                    "{count} queued messages start with {prefix:?}. Use a longer prefix.\n{queue}"
+                    "{count} queued messages start with {query:?}. Use a longer prefix.\n{queue}"
                 )
             }
         })
@@ -720,6 +722,10 @@ impl Bridge {
     }
 }
 
+fn is_local_command(text: &str) -> bool {
+    matches!(Command::parse(text), Some(Command::Help | Command::List(_)))
+}
+
 fn input_text(text: &str) -> &str {
     if let Some(Command::Later(text)) = Command::parse(text) {
         text
@@ -735,6 +741,43 @@ fn short(text: &str) -> String {
         head + "…"
     } else {
         head
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DropChoice {
+    Listed,
+    Dropped(usize),
+    OutOfRange(String),
+    NoPrefix,
+    Ambiguous(usize),
+}
+
+fn query_drop(items: &[(&str, &str)], query: &str) -> DropChoice {
+    if query.is_empty() {
+        return DropChoice::Listed;
+    }
+    if query.bytes().all(|byte| byte.is_ascii_digit()) {
+        let index = query
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .filter(|&index| index < items.len());
+        return match index {
+            Some(index) => DropChoice::Dropped(index),
+            None => DropChoice::OutOfRange(query.to_owned()),
+        };
+    }
+    let matched: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, text))| text.starts_with(query))
+        .map(|(index, _)| index)
+        .collect();
+    match matched.as_slice() {
+        [] => DropChoice::NoPrefix,
+        [index] => DropChoice::Dropped(*index),
+        _ => DropChoice::Ambiguous(matched.len()),
     }
 }
 
@@ -876,6 +919,87 @@ fn commit_batch<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bridge_with_queue(texts: &[&str], active: bool) -> (Bridge, Vec<Uuid>) {
+        let state: State = serde_json::from_value(json!({
+            "base": "https://ilinkai.weixin.qq.com",
+            "token": "test-token",
+            "owner": "owner",
+            "pi_session": "12345678-1234-4234-8234-123456789abc",
+            "cursor": "last-batch",
+        }))
+        .unwrap();
+        let mut state = State::new(state.credentials);
+        let ids = texts
+            .iter()
+            .map(|text| {
+                let id = Uuid::new_v4();
+                state.inbox.push_back(Delivery {
+                    id,
+                    context: "context".into(),
+                    text: (*text).into(),
+                    phase: Phase::Queued,
+                });
+                id
+            })
+            .collect();
+        let (typing, _) = watch::channel(None);
+        let cwd = PathBuf::from("/work");
+        (
+            Bridge {
+                state,
+                cwd: cwd.clone(),
+                configured_cwd: cwd,
+                rpc: None,
+                active: active.then(|| Active {
+                    members: Vec::new(),
+                    context: "context".into(),
+                    finished_text: false,
+                }),
+                idle_timeout: Duration::from_secs(60),
+                typing,
+            },
+            ids,
+        )
+    }
+
+    #[test]
+    fn local_commands_respond_immediately_ahead_of_queued_input() {
+        let (bridge, ids) = bridge_with_queue(&["/new", "/ls src", "later"], true);
+        assert_eq!(bridge.next_input(), Some(ids[1]));
+        let (bridge, ids) = bridge_with_queue(&["/help"], true);
+        assert_eq!(bridge.next_input(), Some(ids[0]));
+        let (bridge, ids) = bridge_with_queue(&["later", "/help"], false);
+        assert_eq!(bridge.next_input(), Some(ids[1]));
+        let (bridge, _) = bridge_with_queue(&["/new"], true);
+        assert_eq!(bridge.next_input(), None);
+        let (bridge, ids) = bridge_with_queue(&["/help", "/esc"], true);
+        assert_eq!(bridge.next_input(), Some(ids[1]));
+        for command in ["/ls", "/ls ..", "/help", "/h"] {
+            assert!(is_local_command(command), "{command}");
+        }
+        for command in ["/cd ..", "/status", "/drop 1", "/new", "/huh", "hello"] {
+            assert!(!is_local_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn drop_selects_by_number_or_unique_prefix() {
+        let items = [
+            ("steer", "alpha"),
+            ("followUp", "beta"),
+            ("steer", "alpine"),
+        ];
+        assert_eq!(query_drop(&items, ""), DropChoice::Listed);
+        assert_eq!(query_drop(&items, "2"), DropChoice::Dropped(1));
+        assert_eq!(query_drop(&items, "3"), DropChoice::Dropped(2));
+        assert_eq!(query_drop(&items, "0"), DropChoice::OutOfRange("0".into()));
+        assert_eq!(query_drop(&items, "4"), DropChoice::OutOfRange("4".into()));
+        assert_eq!(query_drop(&items, "bet"), DropChoice::Dropped(1));
+        assert_eq!(query_drop(&items, "alpha"), DropChoice::Dropped(0));
+        assert_eq!(query_drop(&items, "al"), DropChoice::Ambiguous(2));
+        assert_eq!(query_drop(&items, "missing"), DropChoice::NoPrefix);
+    }
 
     #[test]
     fn queue_list_truncates_long_input_and_counts() {

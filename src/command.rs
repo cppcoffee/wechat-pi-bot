@@ -11,7 +11,7 @@ use crate::{
 
 pub(crate) const HELP: &str = "Commands:
 /help, /h - show commands
-/ls - list files
+/ls [dir] - list files, or a directory from the current one
 /cd <dir> - change working directory (new conversation, unique name prefix ok)
 /clear - delete stored history
 /new, /n - select a new conversation and close the current Pi process
@@ -20,7 +20,7 @@ pub(crate) const HELP: &str = "Commands:
 /later <text> - queue a follow-up after the current task
 /session - show Pi session status
 /status - show the run state, queue and pending counts
-/drop [prefix] - list queued input or drop the one matching a prefix
+/drop [number|prefix] - list queued input or drop one by number or prefix
 /model [provider/model] - list or select a model
 /thinking [level] - show or set the thinking level
 /commands - list Pi skills, templates and extension commands
@@ -31,7 +31,7 @@ pub(crate) const HELP: &str = "Commands:
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
     Help,
-    List,
+    List(&'a str),
     Change(&'a str),
     Clear,
     New,
@@ -53,7 +53,6 @@ impl<'a> Command<'a> {
         let text = text.trim();
         match text {
             "/h" | "/help" => Some(Self::Help),
-            "/ls" => Some(Self::List),
             "/clear" => Some(Self::Clear),
             "/new" | "/n" => Some(Self::New),
             "/restart" | "/r" => Some(Self::Restart),
@@ -68,8 +67,9 @@ impl<'a> Command<'a> {
                         .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
                         .map(str::trim)
                 };
-                argument("/cd")
-                    .map(Self::Change)
+                argument("/ls")
+                    .map(Self::List)
+                    .or_else(|| argument("/cd").map(Self::Change))
                     .or_else(|| argument("/drop").map(Self::Drop))
                     .or_else(|| argument("/skill").map(Self::Skill))
                     .or_else(|| argument("/later").map(Self::Later))
@@ -85,9 +85,12 @@ pub(crate) fn reply(command: Command, state: &mut State, cwd: &mut PathBuf) -> R
     Ok(match command {
         Command::Help => HELP.to_owned(),
         Command::Esc => "Pi is not running anything.".to_owned(),
-        Command::List => {
+        Command::List("") => {
             workspace::list(cwd).unwrap_or_else(|error| format!("Could not list files: {error:#}"))
         }
+        Command::List(path) => workspace::directory_argument(cwd, path)
+            .and_then(|directory| workspace::list(&directory))
+            .unwrap_or_else(|error| format!("Could not list files: {error:#}")),
         Command::Change(name) => match workspace::change(cwd, name) {
             Ok(path) if path == *cwd => format!("Already in: {}", cwd.display()),
             Ok(path) => {
@@ -141,7 +144,9 @@ mod tests {
         for (text, expected) in [
             ("/h", Command::Help),
             (" /help ", Command::Help),
-            ("/ls", Command::List),
+            ("/ls", Command::List("")),
+            ("/ls src", Command::List("src")),
+            ("/ls \"../wechat-\"", Command::List("\"../wechat-\"")),
             ("/clear", Command::Clear),
             ("/new", Command::New),
             ("/n", Command::New),
@@ -176,7 +181,7 @@ mod tests {
             "Hello",
             "What does /new do?",
             "/exit now",
-            "/ls extra",
+            "/lsextra",
             "/cdata",
             "/clear everything",
             "explain /cd",

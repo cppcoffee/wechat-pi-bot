@@ -78,7 +78,7 @@ sudo systemctl status wechat-pi-bot
 在已绑定的私聊里单独发送：
 
 - `/h`、`/help`：显示命令
-- `/ls`：列出文件
+- `/ls [目录]`：列出文件，或按当前目录解析的相对目录
 - `/cd <目录>`：切换到不同目录时回收 Pi，下次在新目录开启新对话
 - `/clear`：删除本机对话记录
 - `/new`：切换到新会话并回收当前 Pi
@@ -87,7 +87,7 @@ sudo systemctl status wechat-pi-bot
 - `/later <内容>` 在当前任务结束后追加任务
 - `/session` 查看 Pi 会话状态
 - `/status` 查看运行状态、队列和待发数量
-- `/drop [前缀]` 列出队列，或删掉匹配前缀的那条
+- `/drop [序号|前缀]` 列出队列，或按序号或匹配前缀删掉一条
 - `/model [provider/model]` 列出或切换模型
 - `/thinking [级别]` 查看或设置推理级别
 - `/commands` 列出 Pi 技能、提示模板和扩展命令

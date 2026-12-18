@@ -6,15 +6,19 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 pub(crate) fn change(cwd: &Path, name: &str) -> Result<PathBuf> {
+    directory_argument(cwd, name)
+}
+
+pub(crate) fn directory_argument(base: &Path, name: &str) -> Result<PathBuf> {
     let name = [('"', '"'), ('\'', '\''), ('\u{300a}', '\u{300b}')]
         .into_iter()
         .find_map(|(open, close)| name.strip_prefix(open)?.strip_suffix(close))
         .unwrap_or(name);
     ensure!(
         !name.is_empty() && !name.contains(['\n', '\r']),
-        "Usage: /cd <directory>"
+        "Directory path must not be empty or contain a newline"
     );
-    resolve_directory(cwd, Path::new(name))
+    resolve_directory(base, Path::new(name))
 }
 
 pub(crate) fn resolve_directory(base: &Path, path: &Path) -> Result<PathBuf> {
