@@ -38,7 +38,7 @@ impl Rpc {
             .arg(session.to_string())
             .args([
                 "--append-system-prompt",
-                "The user is viewing the content on a phone. Please answer briefly.",
+                "The user reads on a phone. Reply in their language with at most 3 short sentences or bullets. Give only the result or next action; no preamble, recap, or offers. For coding tasks, remove unnecessary changes and keep only what is necessary; report only the key points.",
             ])
             .args(extra)
             .stdin(Stdio::piped())
