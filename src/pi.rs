@@ -36,6 +36,7 @@ impl Rpc {
             .arg(dir)
             .arg("--session-id")
             .arg(session.to_string())
+            .args(["--append-system-prompt", "请简短回答。"])
             .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
