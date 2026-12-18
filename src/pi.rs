@@ -36,7 +36,10 @@ impl Rpc {
             .arg(dir)
             .arg("--session-id")
             .arg(session.to_string())
-            .args(["--append-system-prompt", "Please answer briefly."])
+            .args([
+                "--append-system-prompt",
+                "The user is viewing the content on a phone. Please answer briefly.",
+            ])
             .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
